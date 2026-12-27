@@ -2,7 +2,9 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Security.Cryptography;
 
 namespace AgentRelay {
  internal sealed class Agent {
@@ -35,8 +37,14 @@ namespace AgentRelay {
     public int Worker {get;set;}
     public bool Warned {get;set;}
  }
+ // Only the SHA-256 digest of a session token is kept, bound to the name and session it was issued for.
+ internal sealed class Credential {
+    public string Session {get;set;}
+    public string Hash {get;set;}
+ }
  internal sealed class State {
     public Dictionary<string,long> Presence {get;set;}
+    public Dictionary<string,Credential> Tokens {get;set;}
     public Dictionary<string,Ticket> Approvals {get;set;}
     public long Started {get;set;}
     public long BootAt {get;set;}
@@ -45,7 +53,7 @@ namespace AgentRelay {
     public List<Ticket> Tickets {get;set;}
     public Dictionary<string,long> Gaps {get;set;}
     public State(){
-        Presence=new Dictionary<string,long>();Approvals=new Dictionary<string,Ticket>();Agents=new Dictionary<string,Agent>();Tickets=new List<Ticket>();Gaps=new Dictionary<string,long>();
+        Presence=new Dictionary<string,long>();Approvals=new Dictionary<string,Ticket>();Agents=new Dictionary<string,Agent>();Tickets=new List<Ticket>();Gaps=new Dictionary<string,long>();Tokens=new Dictionary<string,Credential>();
     }
  }
  internal sealed class Settings {
@@ -87,9 +95,41 @@ namespace AgentRelay {
         string v=One(Arg(p,key));if(v.Length==0)throw new ArgumentException("Supply --"+key);return v;
     }
     bool Restricted(string name){return settings.Restricted.Contains(name,StringComparer.OrdinalIgnoreCase);}
+    static bool Key(string file,string value){return value.Length>=32&&File.Exists(file)&&File.ReadAllText(file).Trim()==value;}
+    // The operator proves itself with the operator key. The Claude coordinator named in the roles file proves itself with the coordinator key.
     bool Operator(string actor,Dictionary<string,string> p){
-        if(actor!=settings.OperatorName&&(!actor.StartsWith("claude-")||actor!=Arg((Dictionary<string,string>)Roles(),"coordinator")))return false;
-        return File.Exists(AdminFile)&&File.ReadAllText(AdminFile).Trim()==Arg(p,"authorization")&&Arg(p,"authorization").Length>=32;
+        if(actor==settings.OperatorName)return Key(AdminFile,Arg(p,"authorization"));
+        return actor.StartsWith("claude-")&&actor==Arg((Dictionary<string,string>)Roles(),"coordinator")&&Key(CoordinatorFile,Arg(p,"coordinator"));
+    }
+    static string Digest(string token){
+        using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(token))).Replace("-","");
+    }
+    bool Present(string name){
+        Agent a;long when;
+        return Restricted(name)?s.Presence.TryGetValue(name,out when)&&when>0&&now-when<90000:s.Agents.TryGetValue(name,out a)&&a.Live(now);
+    }
+    // True when this call registers a session and needs a new token. A name held by a live session or by tickets needs its token.
+    bool Authenticate(string cmd,string name,Dictionary<string,string> p){
+        Credential c;string token=Arg(p,"token");
+        bool known=s.Tokens.TryGetValue(name,out c);
+        if(token!=""){
+            if(!known||c.Session!=Arg(p,"session")||c.Hash!=Digest(token))throw new ArgumentException("Token does not match this agent and session");
+            return false;
+        }
+        if(cmd!="join"&&cmd!="set")throw new ArgumentException("Supply this session's token with --token or RELAY_TOKEN. Register to obtain one.");
+        if(known&&(Present(name)||s.Tickets.Any(x=>x.Agent==name)))throw new ArgumentException("This name is held by a live session or by tickets. Supply its token, or wait until presence expires and its tickets end.");
+        if(!Regex.IsMatch(Arg(p,"session"),@"^[A-Za-z0-9_.-]{1,100}$"))throw new ArgumentException("Registration requires --session");
+        return true;
+    }
+    string Issue(string name,Dictionary<string,string> p){
+        var bytes=new byte[32];
+        using(var random=RandomNumberGenerator.Create())random.GetBytes(bytes);
+        string token=Convert.ToBase64String(bytes).TrimEnd('=').Replace('+','-').Replace('/','_');
+        s.Tokens[name]=new Credential{Session=Arg(p,"session"),Hash=Digest(token)};
+        return token;
+    }
+    static string WithToken(string json,string token){
+        var data=Json.Read<Dictionary<string,object>>(json);data["Token"]=token;return Json.Of(data);
     }
     object Presence(string cmd,string who){
         if(cmd=="messages"||cmd=="inbox")return db.Run("SELECT data FROM mail WHERE recipient=? ORDER BY rowid DESC LIMIT 100",who).Select(m=>Json.Read<Message>(m)).ToArray();
@@ -106,6 +146,7 @@ namespace AgentRelay {
         string who=Valid(Need(p,"for"));
         if(Restricted(who))throw new ArgumentException("Restricted. No project assignment.");
         if(reporter!=Arg(roles,"coordinator")&&reporter!=Arg(roles,who.Split('-')[0]+" lead"))throw new ArgumentException("Use the provider lead or coordinator");
+        if(!Key(CoordinatorFile,Arg(p,"coordinator")))throw new ArgumentException("Coordinator key required");
         Agent a;
         if(s.Agents.TryGetValue(who,out a)&&(a.ReportedBy==null||a.Interrupted))throw new ArgumentException("Preserving the agent's own handoff. Ask the owner to update it.");
         var item=new Agent{Name=who,ReportedBy=reporter,Was=One(Arg(p,"was")),Now=One(Arg(p,"now")),Next=One(Arg(p,"next")),

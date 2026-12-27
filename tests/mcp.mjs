@@ -11,7 +11,10 @@ const exe=join(dir,'Relay.exe')
 const env={...process.env}
 delete env.RELAY_AGENT
 delete env.RELAY_OPERATOR
-const run=(...args)=>execFileSync(exe,args,{cwd:dir,env,encoding:'utf8',windowsHide:true,stdio:'pipe',timeout:20000})
+delete env.RELAY_COORDINATOR
+delete env.RELAY_TOKEN
+const runWith=(extra,...args)=>execFileSync(exe,args,{cwd:dir,env:{...env,...extra},encoding:'utf8',windowsHide:true,stdio:'pipe',timeout:20000})
+const run=(...args)=>runWith({},...args)
 const clients=[]
 let started=false
 async function client(...args){
@@ -41,6 +44,7 @@ async function client(...args){
     assert(!out.error&&!out.result.isError,JSON.stringify(out))
     const text=out.result.content[0].text
     assert(!text.includes('fixture-session'))
+    assert(!text.includes('"Token"'))
     return JSON.parse(text)
   }
   return {list,call,data}
@@ -77,6 +81,16 @@ try{
   assert((await a.call('request',{resource:'gpu',seconds:'10',purpose:'test','request-id':'denied-gpu'})).result.isError)
   const t=await a.data('request',{resource:'test',seconds:'45',purpose:'fixture','request-id':'q1'})
   assert.equal(t.Phase,'granted')
+  const intruder=await client('--as','codex-alpha','--session','intruder','--allow','work,queue')
+  assert((await intruder.call('heartbeat')).result.isError)
+  assert((await intruder.call('release',{ticket:t.Id})).result.isError)
+  assert.throws(()=>run('mcp','--as','codex-alpha','--session','fixture-session','--allow','work','--token','x'),/Unknown MCP option/)
+  const issued=JSON.parse(run('register','--as','claude-cli','--session','cli-1')).Token
+  assert(/^[A-Za-z0-9_-]{43}$/.test(issued))
+  assert.throws(()=>run('heartbeat','--as','claude-cli','--session','cli-1'),/token/)
+  assert.throws(()=>run('heartbeat','--as','claude-cli','--session','cli-1','--token',issued+'x'),/Token does not match/)
+  runWith({RELAY_TOKEN:issued},'heartbeat','--as','claude-cli','--session','cli-1')
+  run('leave','--as','claude-cli','--session','cli-1','--token',issued)
   assert.throws(()=>run('stop'),/outstanding tickets/)
   await a.data('renew',{ticket:t.Id})
   await a.data('release',{ticket:t.Id})
@@ -92,7 +106,7 @@ try{
   await a.data('leave')
   assert((await reader.data('events',{after:'0'})).cursor>0)
   assert.equal((await reader.data('locks')).tickets.length,0)
-  assert.equal((await reader.data('status')).agents.length,2)
+  assert.equal((await reader.data('status')).agents.length,3)
   console.log('MCP stdio, pipe, role limits, registration, conflicts, private test mail and queue passed')
 }finally{
   for(const {proc,exit} of clients){proc.stdin.end();await exit}

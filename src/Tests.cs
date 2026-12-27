@@ -10,10 +10,39 @@ namespace AgentRelay {
         try{a();}catch(ArgumentException){total++;return;}throw new Exception("Expected denial "+reason);
     }
     static Relay relay; static long clock;
+    static readonly Dictionary<string,string> tokens=new Dictionary<string,string>(),sessions=new Dictionary<string,string>();
+    // Raw sends exactly the supplied fields. Call adds the actor's session and token and keeps any token issued.
+    static string Raw(string cmd,string actor,params string[] args){
+        var req=new Dictionary<string,string>{{"cmd",cmd},{"as",actor}};
+        for(int i=0;i<args.Length;i+=2)req[args[i]]=args[i+1];
+        return relay.Handle(req,clock);
+    }
     static string Call(string cmd,string actor,params string[] args){
         var req=new Dictionary<string,string>{{"cmd",cmd},{"as",actor}};
-        for(int i=0;i<args.Length;i+=2)req.Add(args[i],args[i+1]);
-        return relay.Handle(req,clock);
+        string value;
+        req["session"]=sessions.TryGetValue(actor,out value)?value:"s-"+actor;
+        if(tokens.TryGetValue(actor,out value))req["token"]=value;
+        for(int i=0;i<args.Length;i+=2)req[args[i]]=args[i+1];
+        string reply=relay.Handle(req,clock);
+        if(reply.StartsWith("{")){
+            var data=Json.Read<Dictionary<string,object>>(reply);object issued;
+            if(data.TryGetValue("Token",out issued)){tokens[actor]=(string)issued;sessions[actor]=req["session"];}
+        }
+        return reply;
+    }
+    static string Digest(string token){
+        using(var hash=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(token))).Replace("-","");
+    }
+    // Database and write-ahead log contents in both text encodings SQLite may use.
+    static string Stored(string folder){
+        var text=new System.Text.StringBuilder();
+        foreach(string file in Directory.GetFiles(folder,"relay.db*")){
+            using(var f=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var m=new MemoryStream()){
+                f.CopyTo(m);var bytes=m.ToArray();
+                text.Append(System.Text.Encoding.GetEncoding(28591).GetString(bytes)).Append(System.Text.Encoding.Unicode.GetString(bytes));
+            }
+        }
+        return text.ToString();
     }
     static Ticket Ask(string name,string resource){
         return Json.Read<Ticket>(Call("request",name,"resource",resource,"purpose","test","seconds","60"));
@@ -36,13 +65,25 @@ namespace AgentRelay {
             const string a="claude-test1",b="claude-test2",c="codex-test";
             File.WriteAllText(Path.Combine(root,"COORDINATOR.md"),"Coordinator: **Claude Test1**\nCodex lead: **Codex Test**");
             string id;
-            string fakeKey=Path.Combine(root,"state","operator.key");
+            string fakeKey=Path.Combine(root,"state","operator.key"),coordinatorKey=Path.Combine(root,"state","coordinator.key");
             using(relay=new Relay(root,config,history,clock)){
                 Call("set",a,"now","Models","touch","Workspace","next","Schema","plan","Server","checkpoint","check 2");
                 Call("set",b,"now","Source","touch","workspace/api","next","Tape","plan","server/db");
                 Call("set",c,"now","Review","touch","Workspace2");
-                Denied(()=>Call("report",c,"for",a,"now","wrong"),"preserve first-party status");
-                Call("report",a,"for","claude-new","now","prep");
+                string lead=File.ReadAllText(coordinatorKey);
+                string stored=Stored(Path.Combine(root,"state"));
+                Check(tokens[a].Length>=43&&tokens[a]!=tokens[b]&&!stored.Contains(tokens[a])&&stored.Contains(Digest(tokens[a])),"random token stored only as a digest");
+                Denied(()=>Raw("heartbeat",a,"session","s-"+a),"write without a token");
+                Denied(()=>Raw("heartbeat",a,"session","s-"+a,"token","wrong-token-wrong-token-wrong-token-wrong-t"),"wrong token");
+                Denied(()=>Raw("heartbeat",a,"session","s-"+a,"token",tokens[b]),"another agent's token");
+                Denied(()=>Raw("inbox",b,"session","s-"+b),"inbox without a token");
+                Denied(()=>Raw("inbox",b,"session","s-"+a,"token",tokens[a]),"another agent's inbox");
+                Denied(()=>Raw("register",a,"session","other-session"),"live session takeover");
+                Denied(()=>Raw("register",a,"session","s-"+a),"live session re-registration without its token");
+                Check(Call("register",a).Contains("Models")&&!Call("register",a).Contains("Token"),"same session re-registers with its token");
+                Denied(()=>Call("report",c,"for",a,"now","wrong","coordinator",lead),"preserve first-party status");
+                Denied(()=>Call("report",a,"for","claude-new","now","prep"),"report needs the coordinator key");
+                Call("report",a,"for","claude-new","now","prep","coordinator",lead);
                 Denied(()=>Ask("claude-new","build"),"a lead report cannot claim a resource");
                 Call("set","claude-new","now","prep");
                 Call("done","claude-new");
@@ -60,6 +101,9 @@ namespace AgentRelay {
                 File.Delete(config.GpuLock);relay.Tick(clock);
                 Check(File.ReadAllText(config.GpuLock).Contains(first.Id),"exclusive create");
                 Denied(()=>Call("release",b,"ticket",first.Id,"confirmed","stopped"),"wrong holder");
+                Denied(()=>Raw("release",a,"session","s-"+a,"ticket",first.Id,"confirmed","stopped"),"release another agent's ticket without its token");
+                Denied(()=>Raw("renew",a,"session","s-"+a,"token",tokens[b],"ticket",first.Id),"renew another agent's ticket with a different token");
+                Denied(()=>Raw("cancel",a,"ticket",first.Id),"cancel without a token");
                 Call("release",a,"ticket",first.Id,"confirmed","stopped");
                 var last=Ask(a,"gpu");
                 Check(!File.Exists(config.GpuLock),"handover gap");
@@ -73,8 +117,10 @@ namespace AgentRelay {
                 Denied(()=>Call("approve",a,"for",b,"purpose","soak","seconds","600"),"typed name insufficient");
                 string pass=File.ReadAllText(fakeKey);
                 Denied(()=>Call("approve",a,"for",c,"purpose","soak","seconds","600","authorization",pass),"long approval cannot override provider policy");
-                Check(Call("observe",c,"for",restricted,"state","active").Contains("active"),"lead observes guest");
-                Denied(()=>Call("observe",b,"for",restricted,"state","active"),"no nonlead presence reports");
+                Denied(()=>Call("approve",a,"for",b,"purpose","soak","seconds","600","authorization",lead),"coordinator key grants no operator power");
+                Denied(()=>Call("observe",c,"for",restricted,"state","active"),"observe needs the coordinator key");
+                Check(Call("observe",c,"for",restricted,"state","active","coordinator",lead).Contains("active"),"lead observes guest");
+                Denied(()=>Call("observe",b,"for",restricted,"state","active","coordinator",lead),"no nonlead presence reports");
                 Call("register",restricted,"now","private-test-label","session","private-token");
                 var limited=Call("status",a);
                 Check(limited.Contains(restricted)&&!limited.Contains("private-test-label")&&!limited.Contains("private-token"),"presence only");
@@ -82,11 +128,16 @@ namespace AgentRelay {
                 Denied(()=>Call("report",a,"for",restricted,"now","task"),"no guest assignment");
                 Denied(()=>Ask(restricted,"gpu"),"no guest lock");
                 Denied(()=>Call("send",restricted,"to",b,"subject","out","body","no"),"no outbound");
-                Denied(()=>Call("send",c,"to",restricted,"subject","in","body","no","authorization",pass),"no codex contact even with key");
-                Denied(()=>Call("send",b,"to",restricted,"subject","in","body","no","authorization",pass),"non-lead denied");
+                Denied(()=>Call("send",c,"to",restricted,"subject","in","body","no","authorization",pass,"coordinator",lead),"no codex contact even with any key");
+                Denied(()=>Call("send",b,"to",restricted,"subject","in","body","no","coordinator",lead),"non-lead denied");
                 Denied(()=>Call("send",a,"to",restricted,"subject","in","body","no"),"must authenticate");
-                Call("send",a,"to",restricted,"subject","in","body","allowed inbound","authorization",pass);
+                Denied(()=>Call("send",a,"to",restricted,"subject","in","body","no","authorization",pass),"operator key is not the coordinator key");
+                Denied(()=>Raw("send",a,"session","s-"+a,"to",restricted,"subject","in","body","no","coordinator",lead),"coordinator key without the coordinator's token");
+                Call("send",a,"to",restricted,"subject","in","body","allowed inbound","coordinator",lead);
                 Check(Call("inbox",restricted).Contains("allowed inbound")&&!Call("events",a).Contains("allowed inbound"),"private inbound");
+                Denied(()=>Raw("inbox",restricted,"session","private-token"),"restricted inbox without its token");
+                Denied(()=>Raw("inbox",restricted,"session","s-"+c,"token",tokens[c]),"codex identity reading a restricted inbox");
+                Denied(()=>Raw("register",restricted,"session","another-guest"),"live restricted session takeover");
                 var grant=Json.Read<Ticket>(Call("approve",a,"for",b,"purpose","soak","seconds","600","authorization",pass));
                 clock+=2500;
                 var soak=Json.Read<Ticket>(Call("request",b,"resource","gpu","purpose","soak","seconds","600","approval",grant.Id));
@@ -104,6 +155,19 @@ namespace AgentRelay {
                 Check(Directory.GetFiles(Path.Combine(root,"state","mail",b)).Length==1,"one mail export");
                 Denied(()=>Call("read",c,"id",id),"wrong recipient");
                 Call("done",c);
+                const string drifter="claude-drifter";
+                Call("set",drifter,"now","Idle soon");
+                string old=tokens[drifter];
+                var held=Ask(drifter,"gpu");
+                clock+=91000;relay.Tick(clock);
+                Check(Call("locks",a).Contains("blocked"),"expired GPU grant stays blocked");
+                Denied(()=>Raw("register",drifter,"session","new-session"),"takeover while the old session holds a ticket");
+                Raw("revoke","operator","ticket",held.Id,"reason","test","confirmed","stopped","authorization",pass);
+                var taken=Json.Read<Dictionary<string,object>>(Raw("register",drifter,"session","new-session"));
+                Denied(()=>Raw("heartbeat",drifter,"session","s-"+drifter,"token",old),"old token invalid after takeover");
+                Denied(()=>Raw("heartbeat",drifter,"session","new-session","token",old),"old token invalid for the new session");
+                Raw("heartbeat",drifter,"session","new-session","token",(string)taken["Token"]);
+                Check(Json.Read<Agent>(Raw("set",drifter,"session","new-session","token",(string)taken["Token"],"now","Resumed")).Now=="Resumed","takeover after expiry with no tickets");
             }
             using(relay=new Relay(root,config,history,clock+2000)){
                 string interrupted=Call("recovery",a);

@@ -13,6 +13,9 @@ namespace AgentRelay {
     const string Latest = "2025-11-25";
     readonly Func<Request,string> request;
     readonly string actor,session;
+    readonly bool writes;
+    // The session token stays in this process. Tool calls cannot see, supply or replace it.
+    string token="";
     readonly Dictionary<string,Tool> tools = new Dictionary<string,Tool>();
     int phase;
     sealed class Tool {
@@ -56,6 +59,8 @@ namespace AgentRelay {
         if(enabled.Except(new[]{"work","mail","queue"}).Any())throw new ArgumentException("Use --allow work,mail,queue or omit for read-only");
         if(actor!=""&&!Regex.IsMatch(actor,@"^(codex|claude)-[a-z][a-z0-9-]{0,38}\z"))throw new ArgumentException("Invalid agent");
         if(enabled.Length>0&&(actor==""||!Regex.IsMatch(session,@"^[a-zA-Z0-9_.-]{1,100}\z")))throw new ArgumentException("Write tools require --as and --session");
+        writes=enabled.Length>0;
+        if(actor!=""&&session!="")token=Environment.GetEnvironmentVariable("RELAY_TOKEN")??"";
         Add("status","Inspect team tasks, conflicts, roles, presence and reservations before starting work.");
         Add("goals","Read local goals, owners and next decisions.");
         Add("skills","Read the local agent skills catalogue.");
@@ -92,6 +97,20 @@ namespace AgentRelay {
     static object Content(string text,bool failed){
         return new {content=new[]{new {type="text",text}},isError=failed};
     }
+    // Keep a token the host issues on registration and remove it, with sessions, from every result.
+    string Strip(string answer){
+        if(!answer.StartsWith("{"))return answer;
+        var obj=Json.Read<Map>(answer);
+        bool removed=RemoveSession(obj);
+        object issued;
+        if(obj.TryGetValue("Token",out issued)){token=(string)issued;obj.Remove("Token");removed=true;}
+        return removed?Json.Of(obj):answer;
+    }
+    void Register(){
+        try{Strip(request(new Request{{"cmd","register"},{"as",actor},{"session",session}}));}
+        catch(ArgumentException e){Console.Error.WriteLine("Relay registration refused: "+e.Message);}
+        catch(Exception){Console.Error.WriteLine("Relay registration failed. Local relay unavailable.");}
+    }
     static bool RemoveSession(object data){
         bool removed=false;
         var obj=data as Map;
@@ -110,14 +129,10 @@ namespace AgentRelay {
         if(actor!="")p["as"]=actor;
         if(session!="")p["session"]=session;
         foreach(var kv in args)p.Add(kv.Key,(string)kv.Value);
+        if(token!="")p["token"]=token;
         if(Encoding.UTF8.GetByteCount(Json.Of(p))>64000)return Content("Request exceeds the pipe limit.",true);
         try{
-            string answer=request(p);
-            if(answer.StartsWith("{")){
-                var obj=Json.Read<Map>(answer);
-                if(RemoveSession(obj))answer=Json.Of(obj);
-            }
-            return Content(answer,false);
+            return Content(Strip(request(p)),false);
         }catch(ArgumentException e){return Content(e.Message,true);}
         catch(Exception){return Content("Local relay unavailable. Verify settings and host status.",true);}
     }
@@ -161,6 +176,7 @@ namespace AgentRelay {
     }
     public static int Run(Request options,Func<Request,string> call){
         var server=new Mcp(options,call);
+        if(server.writes&&server.token=="")server.Register();
         Console.InputEncoding=new UTF8Encoding(false);
         string line;
         while((line=Console.ReadLine())!=null){

@@ -33,7 +33,7 @@ Point a local **stdio** client at the absolute path to the built executable. Sta
 }
 ```
 
-For a worker, set the arguments to `["mcp","--as","codex-example","--session","local-run-1","--allow","work"]`. Choose a unique session per worker and reuse it across reconnects. Keep the client configuration on your machine. Enable `mail` or `queue` separately when needed. A shared client configuration gives all its callers the same identity.
+For a worker, set the arguments to `["mcp","--as","codex-example","--session","local-run-1","--allow","work"]`. Choose a unique session per worker and reuse it across reconnects. The bridge registers on start and keeps the session token in memory, or takes it from RELAY_TOKEN. A bridge restarted within 90 seconds of its last presence needs RELAY_TOKEN or must wait for presence to expire. Keep the client configuration on your machine. Enable `mail` or `queue` separately when needed. A shared client configuration gives all its callers the same identity.
 
 ## Local data
 
@@ -41,8 +41,8 @@ Open `build/Usage.html` locally to see current work, plans, conflicts, recovery 
 
 - **Settings** live in `build/settings.json`. The initial configuration disables GPU grants, usage collection and external mail export. Restart the host after editing settings.
 - **Planning** lives in `build/goals.json` and `build/roster.json`. Both can be edited while the host is running.
-- **State** includes the database, operator key, message history, session bindings and logs. Keep the entire installation directory private. Never serve it over HTTP, sync it to a shared drive or commit it. The source repository tracks only the source tree, build script, tests and documentation.
-- **Access** is scoped to the current Windows user. Agent names and MCP options express cooperative policy. Another process running as that user can read or change local data. Review your MCP client's data sharing settings before exposing local information to it.
+- **State** includes the database, operator key, coordinator key, token digests, message history, session bindings and logs. Keep the entire installation directory private. Never serve it over HTTP, sync it to a shared drive or commit it. The source repository tracks only the source tree, build script, tests and documentation.
+- **Access** is scoped to the current Windows user. Session tokens bind writes and inbox reads to the registered agent and session, and the coordinator and operator keys prove those roles. They stop mistakes and casual impersonation between cooperating agents. They do not defend against another process running as that user, which can read or change local data. Review your MCP client's data sharing settings before exposing local information to it.
 
 ## Verify and update
 

@@ -133,7 +133,9 @@ namespace AgentRelay {
             p.Add(k.Substring(2),args[i++]);
         }
         if(!p.ContainsKey("as")&&Environment.GetEnvironmentVariable("RELAY_AGENT")!=null)p["as"]=Environment.GetEnvironmentVariable("RELAY_AGENT");
+        if(cmd!="mcp"&&!p.ContainsKey("token")&&Environment.GetEnvironmentVariable("RELAY_TOKEN")!=null)p["token"]=Environment.GetEnvironmentVariable("RELAY_TOKEN");
         if(cmd=="revoke"||cmd=="approve"||cmd=="send")p["authorization"]=Environment.GetEnvironmentVariable("RELAY_OPERATOR")??"";
+        if(cmd=="send"||cmd=="report"||cmd=="observe")p["coordinator"]=Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"";
         return p;
     }
     public static int Main(string[] args){
@@ -146,7 +148,8 @@ namespace AgentRelay {
             if(args.Length==0||args[0]=="help"){
                 Console.WriteLine("Relay mcp | status | agents | recovery | usage | get /usage/agents | goals | skills | events | watch | locks | ping | stop");
                 Console.WriteLine("Relay set --as codex-name --now task --touch scope --next task --plan scope --checkpoint note");
-                Console.WriteLine("Relay register | heartbeat | done | leave | inbox | send | read | reply | request | renew | cancel | release --as provider-name");
+                Console.WriteLine("Relay register | heartbeat | done | leave | inbox | send | read | reply | request | renew | cancel | release --as provider-name --session id");
+                Console.WriteLine("register prints a session token once. Supply it to later calls with --token or RELAY_TOKEN.");
                 Console.WriteLine("See README.md for fields and limits. Local pipe: "+channel);return 0;
             }
             if(args[0]=="test"){Tests.Run();return 0;}

@@ -17,11 +17,13 @@ namespace AgentRelay {
     string restart;
     List<Boot> history;
     string AdminFile{get{return Path.Combine(folder,"operator.key");}}
+    string CoordinatorFile{get{return Path.Combine(folder,"coordinator.key");}}
     public static long Time(){return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();}
     public Relay(string dir,Settings config,List<Boot> boots,long time){
         root=dir; folder=Path.Combine(dir,"state"); settings=config;history=boots;now=time;
         db=new Store(folder);
         if(!File.Exists(AdminFile))Json.Save(AdminFile,Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N"));
+        if(!File.Exists(CoordinatorFile))Json.Save(CoordinatorFile,Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N"));
         Load();
         foreach(var name in settings.Restricted)s.Agents.Remove(Valid(name));
         long boot=history.Count>0?history[0].At:0;
@@ -164,6 +166,8 @@ namespace AgentRelay {
             var roles=(Dictionary<string,string>)Roles();
             string who=Valid(Need(p,"for"));
             if(Restricted(actor)||!roles.Values.Contains(actor)||!Restricted(who))throw new ArgumentException("Only a lead observing restricted presence");
+            Authenticate(cmd,actor,p);
+            if(!Key(CoordinatorFile,Arg(p,"coordinator")))throw new ArgumentException("Coordinator key required");
             var observed=Need(p,"state");
             if(observed!="active"&&observed!="offline")throw new ArgumentException("Use active or offline");
             db.Run("BEGIN IMMEDIATE");
@@ -171,9 +175,15 @@ namespace AgentRelay {
             Publish();return Json.Of(Roster());
         }
         if(Restricted(actor)){
+            if(cmd=="register")cmd="join";
             db.Run("BEGIN IMMEDIATE");
             string presence;
-            try{presence=Json.Of(Presence(cmd,actor));Commit();}catch{Rollback();throw;}
+            try{
+                bool first=Authenticate(cmd,actor,p);
+                presence=Json.Of(Presence(cmd,actor));
+                if(first)presence=WithToken(presence,Issue(actor,p));
+                Commit();
+            }catch{Rollback();throw;}
             Publish();return presence;
         }
         if(Restricted(Arg(p,"to"))&&(!Operator(actor,p)||cmd!="send"||p.ContainsKey("request-id")))
@@ -188,16 +198,19 @@ namespace AgentRelay {
             case "skills":return Json.Of(ReadData("roster.json"));
             case "goals":return Json.Of(ReadData("goals.json"));
             case "events":return Json.Of(Events(p));
-            case "messages":case "inbox":return Json.Of(Inbox(Valid(actor)));
         }
         if(cmd=="register")cmd="join";
-        if(actor!=settings.OperatorName||!(cmd=="approve"||cmd=="revoke"||cmd=="send"&&Restricted(Arg(p,"to"))))Valid(actor);
+        bool fresh=false;
+        if(actor!=settings.OperatorName||!(cmd=="approve"||cmd=="revoke"||cmd=="send"&&Restricted(Arg(p,"to")))){
+            Valid(actor);fresh=Authenticate(cmd,actor,p);
+        }
+        if(cmd=="messages"||cmd=="inbox")return Json.Of(Inbox(actor));
         string key=Arg(p,"request-id"),fingerprint=null;
         if((cmd=="approve"||cmd=="revoke")&&key!="")throw new ArgumentException("Overrides cannot use replay keys");
         if(key!=""){
             if(!Regex.IsMatch(key,@"^[a-zA-Z0-9._-]{1,80}$"))throw new ArgumentException("Invalid request ID");
             key=actor+"."+key;
-            fingerprint=Json.Of(new SortedDictionary<string,string>(p.Where(k=>k.Key!="authorization").ToDictionary(k=>k.Key,k=>k.Value)));
+            fingerprint=Json.Of(new SortedDictionary<string,string>(p.Where(k=>k.Key!="authorization"&&k.Key!="coordinator"&&k.Key!="token").ToDictionary(k=>k.Key,k=>k.Value)));
             var earlier=db.Run("SELECT input FROM replies WHERE id=?",key);
             if(earlier.Count!=0){
                 if(earlier[0]!=fingerprint)throw new ArgumentException("Request ID already used");
@@ -210,8 +223,9 @@ namespace AgentRelay {
                 return db.Run("SELECT data FROM replies WHERE id=?",key)[0];
             }
         }
-        string result;db.Run("BEGIN IMMEDIATE");
+        string result,token=null;db.Run("BEGIN IMMEDIATE");
         try{
+            if(fresh)token=Issue(actor,p);
             switch(cmd){
                 case "report":result=Json.Of(Report(actor,p));break;
                 case "set":case "join":case "done":case "leave":case "heartbeat":
@@ -224,6 +238,8 @@ namespace AgentRelay {
             if(key!="")db.Run("INSERT INTO replies(id,input,data) VALUES(?,?,?)",key,fingerprint,result);
             Commit();
         }catch{Rollback();throw;}
+        // The token is returned once and never stored with a replayable reply.
+        if(token!=null)result=WithToken(result,token);
         if(cmd=="send"||cmd=="reply")Export();
         if(changed||cmd=="heartbeat"&&now-lastBoard>=10000)Publish();return result;
     }
