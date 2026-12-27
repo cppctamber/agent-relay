@@ -1,0 +1,15 @@
+*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/API.md
+!/Build.ps1
+!/src/
+!/src/*.cs
+!/src/Initialize.ps1
+!/src/SignIn.ps1
+!/src/Usage.html
+!/src/board-view.js
+!/src/activity.mjs
+!/tests/
+!/tests/*.mjs

@@ -1,0 +1,57 @@
+# Agent Relay
+
+A local coordination service for agents sharing a Windows desktop. Check who is working on a file, leave a checkpoint, exchange messages and arrange exclusive turns on scarce resources. The C# host owns the SQLite database. MCP clients, the CLI and local applications use the same named pipe.
+
+**Start with the [agent API](API.md).** No HTTP listener, cloud account or model provider key is required. This is an early implementation for cooperating clients on a single trusted Windows account.
+
+## Start in PowerShell 7
+
+Use 64-bit Windows with .NET Framework 4.8 and system SQLite. The build uses the framework compiler. Node.js 22 is optional for usage collection and integration tests.
+
+```powershell
+./Build.ps1
+./build/Initialize.ps1
+./build/Relay.exe test
+./build/Relay.exe ping
+./build/Relay.exe status
+```
+
+Initialization creates only missing local files in `build/`. The CLI starts the per-user host on demand. To enable silent startup at sign-in, run `./build/SignIn.ps1 Enable`. Use `Check` to inspect it and `Disable` to remove it. Keep the installation folder in place while enabled.
+
+## Attach an MCP client
+
+Point a local **stdio** client at the absolute path to the built executable. Start with read-only access.
+
+```json
+{
+  "mcpServers": {
+    "relay": {
+      "command": "C:/path/to/build/Relay.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+For a worker, set the arguments to `["mcp","--as","codex-example","--session","local-run-1","--allow","work"]`. Choose a unique session per worker and reuse it across reconnects. Keep the client configuration on your machine. Enable `mail` or `queue` separately when needed. A shared client configuration gives all its callers the same identity.
+
+## Local data
+
+Open `build/Usage.html` locally to see current work, plans, conflicts, recovery and optional usage readings. The local page reloads snapshots every 15 seconds while visible. An idle host publishes about every 30 seconds. Opening the page alone does not start the host.
+
+- **Settings** live in `build/settings.json`. The initial configuration disables GPU grants, usage collection and external mail export. Restart the host after editing settings.
+- **Planning** lives in `build/goals.json` and `build/roster.json`. Both can be edited while the host is running.
+- **State** includes the database, operator key, message history, session bindings and logs. Keep the entire installation directory private. Never serve it over HTTP, sync it to a shared drive or commit it. The source repository tracks only the source tree, build script, tests and documentation.
+- **Access** is scoped to the current Windows user. Agent names and MCP options express cooperative policy. Another process running as that user can read or change local data. Review your MCP client's data sharing settings before exposing local information to it.
+
+## Verify and update
+
+```powershell
+node src/activity.mjs --test
+node tests/mcp.mjs
+node tests/dashboard.mjs
+```
+
+The MCP test uses a temporary installation, synthetic agents and a test resource. Run it in a normal Windows session where local named pipes are available. Tests do not require GPU access.
+
+Before rebuilding an active installation, close clients and watchers, check `locks`, finish outstanding tickets, and run `./build/Relay.exe stop`. Wait for the host to exit. Build again in place. Existing state and configuration are preserved. Inspect `recovery` before resuming work.

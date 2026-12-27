@@ -1,0 +1,204 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+
+namespace AgentRelay {
+ internal sealed class Agent {
+    public string Name {get;set;}
+    public string Was {get;set;}
+    public string Now {get;set;}
+    public string Next {get;set;}
+    public string Touch {get;set;}
+    public string Plan {get;set;}
+    public string Checkpoint {get;set;}
+    public string State {get;set;}
+    public string Session {get;set;}
+    public string ReportedBy {get;set;}
+    public long Seen {get;set;}
+    public bool Interrupted {get;set;}
+    public long? ContextAt {get;set;}
+    public double? Context {get;set;}
+    public bool Live(long t){return State!="offline"&&ReportedBy==null&&!Interrupted&&t>=Seen-1000&&t-Seen<90000;}
+ }
+ internal sealed class Ticket {
+    public string Agent {get;set;}
+    public string Id {get;set;}
+    public string Resource {get;set;}
+    public string Purpose {get;set;}
+    public string Phase {get;set;}
+    public int Seconds {get;set;}
+    public long Expires {get;set;}
+    public long Deadline {get;set;}
+    public long Requested {get;set;}
+    public int Worker {get;set;}
+    public bool Warned {get;set;}
+ }
+ internal sealed class State {
+    public Dictionary<string,long> Presence {get;set;}
+    public Dictionary<string,Ticket> Approvals {get;set;}
+    public long Started {get;set;}
+    public long BootAt {get;set;}
+    public bool Orderly {get;set;}
+    public Dictionary<string,Agent> Agents {get;set;}
+    public List<Ticket> Tickets {get;set;}
+    public Dictionary<string,long> Gaps {get;set;}
+    public State(){
+        Presence=new Dictionary<string,long>();Approvals=new Dictionary<string,Ticket>();Agents=new Dictionary<string,Agent>();Tickets=new List<Ticket>();Gaps=new Dictionary<string,long>();
+    }
+ }
+ internal sealed class Settings {
+    public string OperatorName {get;set;}
+    public string[] Restricted {get;set;}
+    public int RefreshMinutes {get;set;}
+    public string NodePath {get;set;}
+    public string ProjectMail {get;set;}
+    public string GpuLock {get;set;}
+    public string[] GpuProviders {get;set;}
+    public int MaxSeconds {get;set;}
+    public int LongTurnSeconds {get;set;}
+    public bool ExportProjectMail {get;set;}
+    public Settings(){OperatorName="operator";Restricted=new string[0];GpuProviders=new string[0]; MaxSeconds=120; LongTurnSeconds=600;}
+ }
+ internal sealed class Message {
+    public string Id {get;set;}
+    public string From {get;set;}
+    public string To {get;set;}
+    public long At {get;set;}
+    public string Thread {get;set;}
+    public string Subject {get;set;}
+    public string Body {get;set;}
+    public long? ReadAt {get;set;}
+ }
+ internal sealed partial class Relay {
+    static string Valid(string s){
+        if(!Regex.IsMatch(s,@"^(codex|claude)-[a-z][a-z0-9-]{0,38}$"))throw new ArgumentException("Use a provider and name such as codex-example");
+        return s;
+    }
+    static string One(string s){
+        if(s.Length>500||s.Any(Char.IsControl))throw new ArgumentException("Use a single line up to 500 characters");
+        return s=="-"?"":s.Trim();
+    }
+    static string Arg(Dictionary<string,string> p,string key,string fallback=""){
+        string v; return p.TryGetValue(key,out v)?v:fallback;
+    }
+    static string Need(Dictionary<string,string> p,string key){
+        string v=One(Arg(p,key));if(v.Length==0)throw new ArgumentException("Supply --"+key);return v;
+    }
+    bool Restricted(string name){return settings.Restricted.Contains(name,StringComparer.OrdinalIgnoreCase);}
+    bool Operator(string actor,Dictionary<string,string> p){
+        if(actor!=settings.OperatorName&&(!actor.StartsWith("claude-")||actor!=Arg((Dictionary<string,string>)Roles(),"coordinator")))return false;
+        return File.Exists(AdminFile)&&File.ReadAllText(AdminFile).Trim()==Arg(p,"authorization")&&Arg(p,"authorization").Length>=32;
+    }
+    object Presence(string cmd,string who){
+        if(cmd=="messages"||cmd=="inbox")return db.Run("SELECT data FROM mail WHERE recipient=? ORDER BY rowid DESC LIMIT 100",who).Select(m=>Json.Read<Message>(m)).ToArray();
+        if(!new[]{"register","join","heartbeat","leave"}.Contains(cmd))throw new ArgumentException("Restricted. Only presence and receiving coordinator mail are available. Contact the local operator directly outside the project.");
+        if(cmd!="leave")s.Presence[who]=now;
+        else s.Presence[who]=-now;
+        changed=true;return new{name=who,state=cmd=="leave"?"offline":"active",seen=now};
+    }
+    object Roster(){
+        return settings.Restricted.Select(n=>{long when;bool known=s.Presence.TryGetValue(n,out when);return new{name=n,state=!known?"unknown":when<0?"offline":now-when<90000?"active":"stale",seen=known?(long?)Math.Abs(when):null};}).ToArray();
+    }
+    Agent Report(string reporter,Dictionary<string,string> p){
+        var roles=(Dictionary<string,string>)Roles();
+        string who=Valid(Need(p,"for"));
+        if(Restricted(who))throw new ArgumentException("Restricted. No project assignment.");
+        if(reporter!=Arg(roles,"coordinator")&&reporter!=Arg(roles,who.Split('-')[0]+" lead"))throw new ArgumentException("Use the provider lead or coordinator");
+        Agent a;
+        if(s.Agents.TryGetValue(who,out a)&&(a.ReportedBy==null||a.Interrupted))throw new ArgumentException("Preserving the agent's own handoff. Ask the owner to update it.");
+        var item=new Agent{Name=who,ReportedBy=reporter,Was=One(Arg(p,"was")),Now=One(Arg(p,"now")),Next=One(Arg(p,"next")),
+             Touch=One(Arg(p,"touch")),Plan=One(Arg(p,"plan")),Checkpoint=One(Arg(p,"checkpoint")),Session="",State="reported",Seen=now};
+        s.Agents[who]=item;Event("work.reported",reporter,item);return item;
+    }
+    void Work(string cmd,string name,Dictionary<string,string> p){
+        Agent a;
+        if(!s.Agents.TryGetValue(name,out a)){
+            if(cmd!="set"&&cmd!="join")throw new ArgumentException("Register with set or join first");
+            a=new Agent{Name=name,State="idle",Now="",Next="",Was="",Plan="",Touch="",Checkpoint="",Session=""};
+            s.Agents.Add(name,a);
+        }
+        if(a.ReportedBy!=null){
+            if(cmd!="set"&&cmd!="join")throw new ArgumentException("Confirm lead report with set first");
+            a.ReportedBy=null;
+        }
+        string session=One(Arg(p,"session",a.Session));
+        if(session!=""&&!Regex.IsMatch(session,@"^[A-Za-z0-9_.-]{1,100}$"))throw new ArgumentException("Invalid session identifier");
+        if(session!=""&&s.Agents.Values.Any(other=>other.Name!=name&&other.Session==session))throw new ArgumentException("Session already registered to another name");
+        if(a.Session!=""&&a.Session!=session&&a.Live(now))throw new ArgumentException("This name is active in a different session");
+        if(a.Session!=""&&!p.ContainsKey("session"))throw new ArgumentException("Supply the registered --session");
+        if(cmd=="heartbeat"&&(a.Interrupted||a.State=="offline"))throw new ArgumentException("Inspect recovery and set current work before resuming");
+        if(cmd=="join"&&a.Interrupted)throw new ArgumentException("Interrupted work is saved. Use set --now after review");
+        if(cmd=="set"&&a.Interrupted&&!p.ContainsKey("now"))throw new ArgumentException("Confirm --now to resume an interrupted agent");
+        if(session!=a.Session){a.Context=null;a.ContextAt=null;}
+        a.Session=session;
+        if(cmd=="done"||cmd=="leave"){
+            if(s.Tickets.Any(x=>x.Agent==name))throw new ArgumentException("Release or cancel outstanding tickets first");
+            if(a.Now!="")a.Was=a.Now;
+            a.Now="";a.Touch="";a.State=cmd=="leave"?"offline":"idle";
+        } else if(cmd!="heartbeat") {
+            string task=One(Arg(p,"now",a.Now));
+            if(task!=a.Now){
+                if(a.Now!="")a.Was=a.Now;
+                a.Touch="";a.Checkpoint="";
+                if(task!=""&&task==a.Next){a.Touch=a.Plan;a.Next="";a.Plan="";}
+            }
+            a.Now=task;
+            a.State=One(Arg(p,"state",task==""?"idle":"working"));
+            if(!new[]{"working","waiting-lock","waiting-answer","idle"}.Contains(a.State))throw new ArgumentException("State must be working, waiting-lock, waiting-answer or idle");
+            if((a.State=="idle")!=(task==""))throw new ArgumentException("Active work needs --now. Use done to finish it.");
+            a.Touch=One(Arg(p,"touch",a.Touch));
+            a.Was=One(Arg(p,"was",a.Was));
+        }
+        if(cmd!="heartbeat"){
+            string next=One(Arg(p,"next",a.Next));
+            if(next!=a.Next)a.Plan="";
+            a.Next=next;a.Plan=One(Arg(p,"plan",a.Plan));
+            if((a.Plan!=""&&a.Next=="")||(a.Touch!=""&&a.Now==""))throw new ArgumentException("Attach scopes to a current or planned task");
+            a.Checkpoint=One(Arg(p,"checkpoint",a.Checkpoint));
+        }
+        if(p.ContainsKey("context")){
+            double v;
+            if(!Double.TryParse(p["context"],System.Globalization.NumberStyles.AllowDecimalPoint,System.Globalization.CultureInfo.InvariantCulture,out v)||Double.IsNaN(v)||v<0||v>100)throw new ArgumentException("Context percent must be 0 to 100");
+            a.Context=v;a.ContextAt=now;
+        }
+        a.Seen=now;a.Interrupted=false;
+        if(cmd!="heartbeat")Event("work."+a.State,name,new {a.Now,a.Next,a.Was,a.Touch,a.Plan,a.Checkpoint});
+    }
+    static IEnumerable<string> Scopes(string list){
+        return (list??"").Split(';').Select(x=>x.Trim().Replace('\\','/').TrimEnd('/').ToLowerInvariant()).Where(x=>x.Length>0).Distinct();
+    }
+    internal static List<object> Conflicts(IEnumerable<Agent> agents,long t){
+        var items=agents.Where(a=>a.State!="offline").OrderBy(a=>a.Name).ToArray();var result=new List<object>();
+        for(int i=0;i<items.Length;i++)for(int j=i+1;j<items.Length;j++){
+            var a=items[i];var b=items[j];
+            foreach(var left in new[]{"now","next"})foreach(var right in new[]{"now","next"}){
+                foreach(string u in Scopes(left=="now"?a.Touch:a.Plan))foreach(string v in Scopes(right=="now"?b.Touch:b.Plan)){
+                    if(u==v||u.StartsWith(v+"/",StringComparison.Ordinal)||v.StartsWith(u+"/",StringComparison.Ordinal))
+                        result.Add(new {first=a.Name,second=b.Name,left,right,scope=u.Length>v.Length?u:v,
+                           kind=!a.Live(t)||!b.Live(t)?"check stale":left=="now"&&right=="now"?"active":"planned"});
+                }
+            }
+        }
+        return result;
+    }
+    object Roles(){
+        var roles=new Dictionary<string,string>();
+        try{
+            foreach(var line in File.ReadLines(Path.Combine(settings.ProjectMail,"COORDINATOR.md")).Take(12)){
+                var m=Regex.Match(line,@"^(Coordinator|Codex lead|Claude lead):\s*\**(Codex|Claude)\s+([A-Za-z0-9-]+)",RegexOptions.IgnoreCase);
+                if(m.Success)roles[m.Groups[1].Value.ToLowerInvariant()]=(m.Groups[2].Value+"-"+m.Groups[3].Value).ToLowerInvariant();
+            }
+            if(!roles.ContainsKey("claude lead")&&Arg(roles,"coordinator").StartsWith("claude-"))roles["claude lead"]=roles["coordinator"];
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        return roles;
+    }
+    object Board(){
+        return new {at=now,started=s.Started,restart=restart,roles=Roles(),restricted=Roster(),
+          agents=s.Agents.Values.OrderBy(a=>a.Name).Select(a=>new {a.Name,a.Was,a.Now,a.Next,a.Touch,a.Plan,a.Checkpoint,a.ReportedBy,a.Seen,a.Interrupted,a.Context,a.ContextAt,
+             state=a.Interrupted?"interrupted":a.ReportedBy!=null?"reported":a.Live(now)?a.State:"offline"}).ToArray(),
+          conflicts=Conflicts(s.Agents.Values,now),locks=Locks(),cursor=Cursor()};
+    }
+ }
+}

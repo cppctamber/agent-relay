@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team overview · Agent Relay</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5f0;color:#192d2d;font:15px/1.5 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}main{width:min(calc(100% - 56px),1210px);margin:0 auto;padding:34px 0}header,.toolbar,.head,.spread{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #d4dbd4;padding-bottom:16px}header b,.small{font-size:11px;text-transform:uppercase;font-weight:700;letter-spacing:1.65px}header b:before{display:inline-block;content:'';width:11px;height:11px;border-radius:50%;background:#1b7365;margin-right:10px}h1,h2,h3,p{margin:0}h1{font:normal 42px/1.16 Georgia,serif;margin:26px 0 20px;letter-spacing:-1.4px}h2{font:normal 29px/1.3 Georgia,serif;letter-spacing:-.6px}h3{font-size:16px}small,.note,header span{color:#586967;font-size:13px}.cards{display:grid;gap:16px;grid-template-columns:repeat(3,minmax(0,1fr))}.card,.table{background:#fffefa;border:1px solid #d9dfd8;border-radius:12px;padding:20px}.card strong{font-size:30px;font-weight:580;letter-spacing:-.9px}.meter{height:9px;border-radius:12px;background:#e9ece6;overflow:hidden;margin:8px 0 12px}.meter i{display:block;background:var(--ink);height:100%;border-radius:inherit}.card .spread{align-items:baseline}.card .small,.head .small{color:var(--ink)}.toolbar{margin:34px 0 8px}.buttonset{display:inline-flex;gap:4px;flex-wrap:wrap}button{font:600 13px "Segoe UI",sans-serif;color:inherit;background:#fffefa;border:1px solid #d5dbd5;border-radius:7px;padding:9px 13px;cursor:pointer}button[aria-pressed=true]{background:#193d38;color:white;border-color:#193d38}button:focus-visible{outline:3px solid #c77644}#options{display:flex;flex-wrap:wrap;gap:12px}.table{margin:16px 0;padding:0;overflow:hidden}.head{padding:15px 22px;background:#ffffff88}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right}th,td{padding:10px 18px;border-top:1px solid #e5e9e4;font-size:14px}th{font-size:12px;background:#f4f6f1;color:#546461;font-weight:600}td:first-child,th:first-child{text-align:left;padding-left:22px}td:nth-child(2){width:35%;min-width:185px}td .meter{margin:0;height:7px;flex:1}td .spread{flex-wrap:nowrap}td .spread b{font-weight:600;min-width:54px}td small{margin-left:6px}details{padding:15px 0;border-top:1px solid #d4dbd4}summary{font-weight:600;cursor:pointer}details p{margin:8px 0;max-width:920px}a{color:#17695e}.warn{color:#914122}.muted{color:#6d7572}.codex{--ink:#127464}.claude{--ink:#ac5429}footer{margin:14px 0}
+@media(max-width:850px){main{width:94%}.cards{grid-template-columns:1fr}.card{padding:14px 18px}.card .meter{margin:3px 0 6px}td,th{padding:9px}h1{font-size:36px}header span{font-size:12px}}
+.work{min-width:880px;table-layout:fixed}.work th,.work td,.work td:nth-child(2){text-align:left;white-space:normal;overflow-wrap:anywhere;vertical-align:top;width:20%;min-width:0}.work small{display:block;margin:4px 0 0;color:#536560}.alert{margin-top:8px;background:#ffebd4;color:#70331a;padding:8px 13px;border-radius:7px;overflow-wrap:anywhere}#registry .head{border-top:1px solid #e5e9e4;overflow-wrap:anywhere}#registry .toolbar{margin-top:22px}#registry summary{font-size:14px}
+nav{display:flex;flex-wrap:wrap;gap:16px}nav a{font-size:14px;text-decoration:none;font-weight:600}nav a:hover{text-decoration:underline}
+.goal{background:#fffefa;border:1px solid #d6ded7;border-top:3px solid #20796a;border-radius:10px;padding:18px;display:flex;gap:10px;flex-direction:column}.goal:nth-child(2){border-top-color:#9d5c34}.goal:nth-child(3){border-top-color:#54698a}.goal h3{font-size:19px;line-height:1.3;letter-spacing:-.3px}.goal p{font-size:14px}.goal .small{color:#526564}.goal .next{border-top:1px solid #e0e6df;padding-top:10px}.goal a{font-weight:600;font-size:13px;margin-top:auto}.goal .note{font-size:13px;line-height:1.5}.goal .spread{align-items:flex-start}.goal .number{font:italic 17px Georgia;color:#566d6c}#registry .tablewrap{max-height:550px}#registry th{position:sticky;top:0}#registry .work td{font-size:14px}#registry .work td:nth-child(3){background:#eff6f1}#registry .work td:first-child{font-weight:500}#registry .work small{font-size:12px}#registry .work td:only-child{width:auto}#registry .head p{font-size:14px}.goal .names{margin:0;font-size:12px;line-height:1.5;color:#5b6a6a}#goals>div:first-child{margin:20px 0 14px}#goals h1{margin:0;font-size:37px}#goals,#registry,#recovery,#activity,#account{scroll-margin-top:20px}.note{overflow-wrap:anywhere}
+.restricted td{background:#faf1e2}.restricted:target td{background:#ffe8ba}.presence{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.presence strong,#presence a{padding:3px 9px;border-radius:5px;font-size:12px;background:#f6e1bb;color:#673e16}.presence span{font-size:13px}.restricted{scroll-margin-top:90px}.work tr.restricted td:nth-child(2){width:auto}
+
+.overview{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#123c38;color:#f4faf5;margin:24px 0 16px;padding:30px 34px;gap:28px;border-radius:16px}
+.overview .small{color:#a3d5c0;font-weight:650}
+.overview h1{margin:6px 0 10px;font-size:44px}
+#fresh{font-size:13px;color:#d5e5da}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(90px,1fr));gap:6px}
+.metrics div{padding:6px 20px;border-left:1px solid #476862;display:flex;flex-direction:column;gap:3px}
+.metrics strong{font-weight:500;font-size:35px;line-height:1.25}
+.metrics span{font-size:13px;color:#d5e5da}
+.metrics .flag strong{color:#ffd19c}
+#registry{scroll-margin-top:16px}
+#goals>div:first-child{margin:28px 0 12px}
+#registry .work th{text-transform:uppercase;letter-spacing:1px;font-size:11px}
+#registry .work td{padding-top:15px;padding-bottom:15px}
+#registry .work tr:hover td{background:#f8f3e6}
+#registry .work .restricted td{background:#fff3dc}
+.card{border-top:3px solid var(--ink,#b1bfb8)}
+.alert{overflow-wrap:anywhere}
+@media(max-width:930px){.metrics{width:100%}.metrics div{padding:0 12px}.overview{padding:24px}.overview h1{font-size:34px}}
+@media(max-width:540px){.overview{padding:20px}.metrics{grid-template-columns:repeat(2,1fr);row-gap:16px}.metrics strong{font-size:26px}nav{gap:10px}}
+</style></head>
+<body><main>
+<header><b>Agent Relay &nbsp; / &nbsp; Local</b>
+<nav aria-label="Board"><a href="#goals">Goals</a><a href="#registry">Team</a><span id="presence"></span><a href="#account">Allowance</a><a href="#activity">Activity</a><a href="#recovery">Recovery</a></nav></header>
+<section class="overview">
+  <div class="intro"><div class="small">Agent coordination</div><h1>Team overview</h1>
+  <span id="fresh">Waiting for the first snapshot</span></div>
+  <div class="metrics" id="metrics"></div>
+</section>
+<div id="goals"></div>
+<section id="registry"></section><div class="toolbar"><h2 id="account">Account usage</h2><span class="note" id="collector"></span></div>
+<div class="cards" id="quota"></div>
+<div class="toolbar"><h2 id="activity">Activity by agent</h2><div id="options">
+<div class="buttonset" id="range" role="group" aria-label="Activity window"><button>15 min</button><button>1 hour</button><button>3 hours</button></div>
+<div class="buttonset" id="basis" role="group" aria-label="Count cache reads"><button>All tokens</button><button>Exclude cache reads</button></div>
+</div></div>
+<div class="spread"><p class="note" id="caption"></p><span class="note" id="stamp"></span></div>
+<div id="rows" aria-live="polite"></div>
+<details><summary>What the numbers mean</summary>
+<p>Each bar at the top shows used allowance for one account window. The remaining percentages are independent. Agent rows show token activity among the listed sessions on this machine. They cannot establish an agent’s share of plan charges or the time left before a limit.</p>
+<p>Activity counts input and output. Cache reads are already included. Excluding them keeps new input, cache writes and output. The most recent call can be older than the selected interval. A dash means no measured calls in that interval.</p>
+<p>For Codex the latest request and response total is divided by the reported model window. This approximates context before the next turn. For Claude the latest input includes both cache writes and reads. No reliable maximum was supplied, so only the token count is shown. Compaction can change the next request substantially.</p>
+<p>Only the configured Codex threads and recognized Claude project sessions with a recorded request in the last three hours are in scope. Session labels are provisional until registration. Provider counters can differ, so compare shares within one provider. The page checks the registry and local readings every 15 seconds while visible. Collection time appears separately for activity and account quota.</p></details>
+<footer class="note">Local files only · <a href="API.md">API guide</a> · <a href="README.md">Relay guide</a></footer>
+</main>
+<script src="codex.js"></script><script src="claude.js"></script><script src="activity.js"></script>
+<script>
+const $=id=>document.getElementById(id);let a=window.activity??{at:null,rows:{codex:[],claude:[]}}
+let period=1,exclude=0
+const escapeText=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const fmt=(x)=>x.toLocaleString(undefined), short=x=>x>=1e6?(x/1e6).toFixed(2)+'M':x>=1e3?(x/1e3).toFixed(1)+'k':String(x)
+const date=(t,full=false)=>new Date(t).toLocaleString(undefined,full?{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'}:{hour:'numeric',minute:'2-digit'})
+const name=p=>p==='codex'?'Codex':'Claude'
+function meter(used){return '<div class="meter" aria-hidden="true"><i style="width:'+Math.max(0,Math.min(100,used))+'%"></i></div>'}
+function quota(){
+ $('stamp').textContent=a.at?'Activity through '+date(a.at,true)+' · local time':'No activity sample yet'
+ $('quota').innerHTML=['codex','claude'].map(p=>{
+   const q=window[p],items=q?.windows||[]
+   if(!items.length)return '<section class="card">'+name(p)+' · no reading yet</section>'
+   return items.map(w=>{
+     const old=Date.now()-Date.parse(q.observedAt)>20*60000,expired=Date.now()>=Date.parse(w.resetsAt)
+     const title=w.window==='Weekly Fable'?'Claude · Weekly Fable':name(p)+(w.window==='Weekly (7 day)'?' · Weekly':' · '+String(w.window).replace(/[^0-9a-z ]/ig,''))
+     return '<section class="card '+p+'"><div class="small">'+title+'</div><div class="spread"><strong>'+(expired?'Expired':(100-w.usedPercent)+'% left')+'</strong><span>'+(expired?'':w.usedPercent+'% used')+'</span></div>'+meter(expired?0:w.usedPercent)+'<div class="note">Reset '+date(w.resetsAt,true)+'</div><small class="'+(old||expired?'warn':'')+'">'+(old||expired?'Stale · ':'')+'Read '+date(q.observedAt,true)+'</small></section>'
+   }).join('')
+ }).join('')
+}
+function draw(){
+ for(const [id,index] of [['range',period],['basis',exclude]])Array.from($(id).children).forEach((b,i)=>{b.setAttribute('aria-pressed',String(i===index));b.onclick=()=>{if(id==='range')period=i;else exclude=i;draw()}})
+ $('caption').textContent='Shares reflect measured tokens within each provider, '+(exclude?'excluding cache reads':'including cache reads')+'. Account quota is shared.'
+ $('rows').innerHTML=['codex','claude'].map(p=>{
+   const list=a.rows[p].map(r=>{const b=r.bins[period];return {...r,b,n:b.total-(exclude?b.cached:0)}}).sort((x,y)=>y.n-x.n)
+   const sum=list.reduce((t,r)=>t+r.n,0)
+   const all=list.reduce((t,r)=>t+r.b.total,0)
+   const fraction=all?((1-list.reduce((t,r)=>t+r.b.total-r.b.cached,0)/all)*100).toFixed(1)+'% cache reads':'No measured calls'
+   const lines=list.map(r=>{
+     const pct=sum?100*r.n/sum:0,ctx=r.context==null?'—':short(r.context)+(r.limit?' <small>'+Math.round(100*r.context/r.limit)+'%</small>':'')
+     return '<tr><td><b>'+escapeText(r.name)+'</b>'+(r.flags.length?' <small class="warn">'+escapeText(r.flags.join(', '))+'</small>':'')+'</td><td><div class="spread">'+meter(pct)+'<b>'+(sum&&r.b.events?pct.toFixed(1)+'%':'—')+'</b></div></td><td title="'+fmt(r.n)+'">'+(r.b.events?short(r.n):'—')+'</td><td>'+(r.b.events?short(r.b.cached):'—')+'</td><td>'+(r.b.events?short(r.b.output):'—')+'</td><td title="'+(r.context??'unknown')+'">'+ctx+'</td><td>'+(r.at?date(r.at,true):'—')+'</td></tr>'
+   }).join('')
+   return '<section class="table '+p+'"><div class="head"><h3>'+name(p)+' <small> · '+list.length+' sessions · '+fraction+'</small></h3><span class="small">'+short(sum)+' tokens</span></div><div class="tablewrap"><table><thead><tr><th>Agent</th><th>Activity share</th><th>Tokens</th><th>Cache read</th><th>Output</th><th>Context ≈</th><th>Last sample</th></tr></thead><tbody>'+lines+'</tbody></table></div></section>'
+ }).join('')
+}
+quota();draw()
+if(typeof document.createElement==='function'){
+  let loading=false
+  async function checkFiles(){
+    if(document.hidden||loading)return
+    loading=true
+    try{
+      await Promise.all(['activity','codex','claude'].map(n=>new Promise(resolve=>{
+        const f=document.createElement('script')
+        f.src=n+'.js?read='+Date.now()
+        f.onload=f.onerror=()=>{f.remove();resolve()}
+        document.head.appendChild(f)
+      })))
+      if(window.activity?.at!==a.at && window.activity?.rows){a=window.activity;draw()}
+      quota()
+    }finally{loading=false}
+  }
+  setInterval(checkFiles,15000)
+  document.addEventListener('visibilitychange',checkFiles)
+}
+</script><script src="board.js"></script><script src="board-view.js?v=3"></script></body></html>

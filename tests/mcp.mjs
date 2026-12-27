@@ -1,0 +1,102 @@
+import { spawn, execFileSync } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { mkdtempSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import assert from 'node:assert/strict'
+
+const dir=mkdtempSync(join(tmpdir(),'agent-relay-smoke-'))
+const exe=join(dir,'Relay.exe')
+const env={...process.env}
+delete env.RELAY_AGENT
+delete env.RELAY_OPERATOR
+const run=(...args)=>execFileSync(exe,args,{cwd:dir,env,encoding:'utf8',windowsHide:true,stdio:'pipe',timeout:20000})
+const clients=[]
+let started=false
+async function client(...args){
+  const proc=spawn(exe,['mcp',...args],{cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','inherit']})
+  const exit=new Promise(resolve=>proc.once('exit',resolve))
+  clients.push({proc,exit})
+  const lines=createInterface({input:proc.stdout})[Symbol.asyncIterator]()
+  let seq=0
+  async function rpc(method,params={}){
+    const id=++seq
+    proc.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n')
+    const next=await lines.next()
+    assert(!next.done,'MCP closed unexpectedly')
+    const response=JSON.parse(next.value)
+    assert.equal(response.id,id)
+    assert.equal(response.jsonrpc,'2.0')
+    return response
+  }
+  assert.equal((await rpc('tools/list')).error.code,-32002)
+  const init=await rpc('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}})
+  assert.equal(init.result.protocolVersion,'2025-11-25')
+  proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+  const list=(await rpc('tools/list')).result.tools.map(t=>t.name)
+  const call=(name,args={})=>rpc('tools/call',{name:'relay_'+name,arguments:args})
+  const data=async(...params)=>{
+    const out=await call(...params)
+    assert(!out.error&&!out.result.isError,JSON.stringify(out))
+    const text=out.result.content[0].text
+    assert(!text.includes('fixture-session'))
+    return JSON.parse(text)
+  }
+  return {list,call,data}
+}
+try{
+  for(const file of ['Relay.exe','RelayHost.exe','Initialize.ps1'])
+    copyFileSync(new URL('../build/'+file,import.meta.url),join(dir,file))
+  execFileSync('pwsh.exe',['-NoProfile','-File',join(dir,'Initialize.ps1')],{cwd:dir,windowsHide:true})
+  const config=JSON.parse(readFileSync(join(dir,'settings.json'),'utf8'))
+  assert.deepEqual(config.GpuProviders,[])
+  assert.equal(config.RefreshMinutes,0)
+  config.Restricted=['claude-guest']
+  writeFileSync(join(dir,'settings.json'),JSON.stringify(config))
+  const reader=await client()
+  assert.equal(reader.list.length,8)
+  assert.equal((await reader.call('set',{now:'unexpected'})).error.code,-32602)
+  assert.equal((await reader.call('stop')).error.code,-32602)
+  started=true
+  assert.deepEqual((await reader.data('status')).agents,[])
+  for(const name of ['goals','recovery','usage','usage_agents','skills','locks','events'])await reader.data(name)
+  const a=await client('--as','codex-alpha','--session','fixture-session','--allow','work,queue,mail')
+  const b=await client('--as','claude-beta','--session','other','--allow','work,mail')
+  assert(!b.list.includes('relay_request'))
+  assert((await a.call('set',{as:'claude-beta',now:'invalid'})).result.isError)
+  assert((await a.call('set',{now:3})).result.isError)
+  await a.data('register')
+  await a.data('set',{now:'Review π',touch:'app',next:'Write tests'})
+  await b.data('set',{now:'Styles',touch:'app/ui'})
+  assert.equal((await reader.data('status')).conflicts.length,1)
+  const guest=await client('--as','claude-guest','--session','another','--allow','work')
+  await guest.data('heartbeat')
+  assert((await guest.call('set',{now:'denied'})).result.isError)
+  assert((await a.call('send',{to:'claude-guest',subject:'test',body:'test','request-id':'denied'})).result.isError)
+  assert((await a.call('request',{resource:'gpu',seconds:'10',purpose:'test','request-id':'denied-gpu'})).result.isError)
+  const t=await a.data('request',{resource:'test',seconds:'45',purpose:'fixture','request-id':'q1'})
+  assert.equal(t.Phase,'granted')
+  assert.throws(()=>run('stop'),/outstanding tickets/)
+  await a.data('renew',{ticket:t.Id})
+  await a.data('release',{ticket:t.Id})
+  const letter={to:'claude-beta',body:'line one\nline two',subject:'test','request-id':'m1'}
+  const m=await a.data('send',letter)
+  assert.equal((await a.data('send',letter)).Id,m.Id)
+  assert.equal((await b.data('inbox')).mail.length,1)
+  await b.data('read',{id:m.Id})
+  await b.data('reply',{id:m.Id,body:'ack','request-id':'reply1'})
+  assert.equal((await a.data('inbox')).mail[0].Thread,m.Thread)
+  await a.data('heartbeat')
+  await a.data('done',{checkpoint:'ok'})
+  await a.data('leave')
+  assert((await reader.data('events',{after:'0'})).cursor>0)
+  assert.equal((await reader.data('locks')).tickets.length,0)
+  assert.equal((await reader.data('status')).agents.length,2)
+  console.log('MCP stdio, pipe, role limits, registration, conflicts, private test mail and queue passed')
+}finally{
+  for(const {proc,exit} of clients){proc.stdin.end();await exit}
+  if(started)run('stop')
+  await delay(300)
+  rmSync(dir,{recursive:true,force:true,maxRetries:6})
+}

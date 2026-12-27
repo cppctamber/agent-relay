@@ -1,0 +1,236 @@
+using System;
+using System.Text;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+
+namespace AgentRelay {
+ internal sealed partial class Relay : IDisposable {
+    readonly string root,folder;
+    Store db;
+    State s;
+    Settings settings;
+    long now,lastBoard,lastScan;
+    bool changed;
+    string restart;
+    List<Boot> history;
+    string AdminFile{get{return Path.Combine(folder,"operator.key");}}
+    public static long Time(){return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();}
+    public Relay(string dir,Settings config,List<Boot> boots,long time){
+        root=dir; folder=Path.Combine(dir,"state"); settings=config;history=boots;now=time;
+        db=new Store(folder);
+        if(!File.Exists(AdminFile))Json.Save(AdminFile,Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N"));
+        Load();
+        foreach(var name in settings.Restricted)s.Agents.Remove(Valid(name));
+        long boot=history.Count>0?history[0].At:0;
+        restart=s.Started==0?"first launch":boot>s.Started?"Windows restart · "+history[0].Kind:
+          s.Orderly?"relay stopped normally":boot==0?"unclean relay exit · Windows history unknown":"unclean relay exit on same boot";
+        db.Run("BEGIN IMMEDIATE");
+        foreach(var a in s.Agents.Values){
+            if(a.Now!=""&&a.ReportedBy==null)a.Interrupted=true;
+            else a.State="offline";
+        }
+        // Old sessions never resume or inherit GPU permission on startup.
+        foreach(var t in s.Tickets.ToArray()){
+            if(t.Phase=="waiting")Finish(t,"restart-cancel");
+            else if(t.Resource=="gpu"||WorkerAlive(t.Worker))t.Phase="blocked";
+            else Finish(t,"restart-expiry");
+        }
+        s.Approvals.Clear();s.Started=time;s.BootAt=boot;s.Orderly=false;
+        Event("relay.started","relay",new{restart,boot});Commit();
+        Export();Publish();
+    }
+    void Load(){
+        var json=db.Run("SELECT data FROM snapshot WHERE id=1").FirstOrDefault();
+        s=json==null?new State():Json.Read<State>(json);
+    }
+    void Commit(){
+        db.Run("INSERT OR REPLACE INTO snapshot(id,data) VALUES(1,?)",Json.Of(s));db.Run("COMMIT");
+    }
+    void Event(string type,string actor,object details){
+        db.Run("INSERT INTO events(data) VALUES(?)",Json.Of(new {at=now,type,actor,details}));
+        changed=true;
+    }
+    long Cursor(){return Int64.Parse(db.Run("SELECT IFNULL(MAX(seq),0) FROM events")[0]);}
+    object Events(Dictionary<string,string> opts){
+        long after;if(!Int64.TryParse(Arg(opts,"after","0"),out after)||after<0)throw new ArgumentException("Invalid cursor");
+        var rows=db.Run("SELECT seq||':'||data FROM events WHERE seq>CAST(? AS INTEGER) ORDER BY seq LIMIT 100",after.ToString());
+        var items=new List<object>();
+        foreach(var r in rows){int p=r.IndexOf(':');after=Int64.Parse(r.Substring(0,p));items.Add(new{seq=after,entry=Json.Read<object>(r.Substring(p+1))});}
+        return new{cursor=after,events=items};
+    }
+    object RecoveryView(){
+        return new{restart,history,interrupted=s.Agents.Values.Where(x=>x.Interrupted||x.ReportedBy==null&&!x.Live(now)&&x.Now!="").ToArray(),
+           blocked=s.Tickets.Where(x=>x.Phase=="blocked").ToArray(),pendingMail=db.Run("SELECT COUNT(*) FROM mail WHERE exported=0")[0]};
+    }
+    void Publish(){
+        try{
+            var data=new{board=Board(),recovery=RecoveryView(),goals=ReadData("goals.json"),collector=ReadData("state/meter.json")};
+            Json.Save(Path.Combine(root,"board.js"),"window.relay="+Json.Of(data)+";\n");
+            var map=Json.Of(s.Agents.Values.Where(x=>!String.IsNullOrEmpty(x.Session)).ToDictionary(x=>x.Session,x=>x.Name));
+            string bindings=Path.Combine(folder,"bindings.json");
+            if(!File.Exists(bindings)||File.ReadAllText(bindings)!=map)Json.Save(bindings,map);
+            lastBoard=now;changed=false;
+        }catch(IOException){ }catch(UnauthorizedAccessException){ }
+    }
+    public void Tick(long time){
+        now=time;
+        if(s.Tickets.Count!=0){
+            db.Run("BEGIN IMMEDIATE");
+            try{var prev=Json.Of(s.Tickets);QueueTick();if(Json.Of(s.Tickets)!=prev)Commit();else db.Run("ROLLBACK");}
+            catch{Rollback();throw;}
+        }
+        if(now-lastScan>=15000){lastScan=now;Export();WatchLegacy();}
+        if(changed||now-lastBoard>=30000)Publish();
+    }
+    readonly Dictionary<string,HashSet<string>> legacyNames=new Dictionary<string,HashSet<string>>();
+    void WatchLegacy(){
+        foreach(var a in s.Agents.Values.Where(a=>a.Live(now))){
+            try{
+                var current=new HashSet<string>(Directory.EnumerateFiles(Path.Combine(settings.ProjectMail,Valid(a.Name)),"*.md")
+                    .Select(Path.GetFileName).Where(f=>!f.StartsWith("relay-")&&!settings.Restricted.Any(id=>f.IndexOf(id,StringComparison.OrdinalIgnoreCase)>=0)),StringComparer.OrdinalIgnoreCase);
+                HashSet<string> old;
+                if(legacyNames.TryGetValue(a.Name,out old))foreach(string file in current.Except(old))Event("mail.legacy",a.Name,file);
+                legacyNames[a.Name]=current;
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+    string OutFolder(string who){
+        return Path.Combine(settings.ExportProjectMail?settings.ProjectMail:Path.Combine(folder,"mail"),Valid(who));
+    }
+    void Export(){
+        foreach(string r in db.Run("SELECT data FROM mail WHERE exported=0 LIMIT 100")){
+            Message m=Json.Read<Message>(r);
+            try{
+                string d=OutFolder(m.To);Directory.CreateDirectory(d);
+                string file=Path.Combine(d,"relay-"+m.Id+"-from-"+m.From+".md");
+                string text="---\nfrom: "+m.From+"\nto: "+m.To+"\ntime: "+DateTimeOffset.FromUnixTimeMilliseconds(m.At).UtcDateTime.ToString("o")+
+                    "\nsubject: "+m.Subject+"\nid: "+m.Id+"\nthread: "+m.Thread+"\n---\n"+m.Body+"\n";
+                if(!File.Exists(file))Json.Save(file,text);
+                if(File.ReadAllText(file)==text)db.Run("UPDATE mail SET exported=1 WHERE id=?",m.Id);
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+    object Inbox(string who){
+        var mail=db.Run("SELECT data FROM mail WHERE recipient=? ORDER BY rowid DESC LIMIT 100",who).Select(x=>Json.Read<Message>(x)).ToArray();
+        var legacy=new List<object>();string status="available";
+        string path=Path.Combine(settings.ProjectMail,Valid(who));
+        try {
+            foreach(var f in new DirectoryInfo(path).GetFiles("*.md").Where(x=>!x.Name.StartsWith("relay-")&&!settings.Restricted.Any(id=>x.Name.IndexOf(id,StringComparison.OrdinalIgnoreCase)>=0)).OrderByDescending(x=>x.LastWriteTimeUtc).Take(100)){
+                legacy.Add(new {file=f.Name,at=new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeMilliseconds()});
+            }
+        } catch(IOException){status="unavailable";}catch(UnauthorizedAccessException){status="unavailable";}
+        return new {mail,legacy,status};
+    }
+    object Post(string command,string actor,Dictionary<string,string> p){
+        if(command=="read"){
+            string id=Need(p,"id"),data=db.Run("SELECT data FROM mail WHERE id=? AND recipient=?",id,actor).FirstOrDefault();
+            if(data==null)throw new ArgumentException("Message missing or wrong recipient");
+            var old=Json.Read<Message>(data);
+            if(!old.ReadAt.HasValue){
+                old.ReadAt=now;db.Run("UPDATE mail SET data=? WHERE id=?",Json.Of(old),id);
+                Event("mail.read",actor,new {old.Id,old.From,old.Thread});
+            }
+            return old;
+        }
+        string key=Guid.NewGuid().ToString("N"),to=Arg(p,"to"),subject=One(Arg(p,"subject")),thread=key;
+        if(command=="reply"){
+            string prior=db.Run("SELECT data FROM mail WHERE id=? AND recipient=?",Need(p,"id"),actor).FirstOrDefault();
+            if(prior==null)throw new ArgumentException("Unknown parent");
+            var parent=Json.Read<Message>(prior);
+            to=parent.From;subject=parent.Subject;thread=parent.Thread;
+        }
+        if(Restricted(to)&&(!Operator(actor,p)||command!="send"||p.ContainsKey("request-id")))throw new ArgumentException("Restricted. Only the authorized Claude coordinator or the local operator may message this agent. Codex cannot contact it.");
+        string body=Arg(p,"body");
+        if(String.IsNullOrWhiteSpace(body)||body.Length>12000||String.IsNullOrWhiteSpace(subject))throw new ArgumentException("Supply a subject and body up to 12000 characters");
+        var m=new Message{Id=key,At=now,From=actor,To=Valid(to),Subject=subject,Body=body,Thread=thread};
+        db.Run("INSERT INTO mail(id,recipient,data) VALUES(?,?,?)",key,to,Json.Of(m));
+        if(!Restricted(to))Event("mail.sent",actor,new {m.Id,m.To,m.Thread});return m;
+    }
+    object ReadData(string name){
+        try{
+            string data=File.ReadAllText(Path.Combine(root,name));
+            if(name.EndsWith(".js"))data=data.Substring(data.IndexOf('=')+1).Trim().TrimEnd(';');
+            return Json.Read<object>(data);
+        }catch(Exception){return null;}
+    }
+    public bool CanStop(){return s.Tickets.Count==0;}
+    public string Handle(Dictionary<string,string> p,long time){
+        Tick(time);string cmd=Need(p,"cmd");
+        string actor=Arg(p,"as");
+        if(cmd=="observe"){
+            var roles=(Dictionary<string,string>)Roles();
+            string who=Valid(Need(p,"for"));
+            if(Restricted(actor)||!roles.Values.Contains(actor)||!Restricted(who))throw new ArgumentException("Only a lead observing restricted presence");
+            var observed=Need(p,"state");
+            if(observed!="active"&&observed!="offline")throw new ArgumentException("Use active or offline");
+            db.Run("BEGIN IMMEDIATE");
+            try{Presence(observed=="active"?"heartbeat":"leave",who);Commit();}catch{Rollback();throw;}
+            Publish();return Json.Of(Roster());
+        }
+        if(Restricted(actor)){
+            db.Run("BEGIN IMMEDIATE");
+            string presence;
+            try{presence=Json.Of(Presence(cmd,actor));Commit();}catch{Rollback();throw;}
+            Publish();return presence;
+        }
+        if(Restricted(Arg(p,"to"))&&(!Operator(actor,p)||cmd!="send"||p.ContainsKey("request-id")))
+            throw new ArgumentException("Restricted. Only the authorized Claude coordinator or the local operator may message this agent. Codex cannot contact it.");
+        switch(cmd){
+            case "ping":return Json.Of(new{version=1,pid=Process.GetCurrentProcess().Id});
+            case "agents":case "status":return Json.Of(Board());
+            case "locks":case "queue":return Json.Of(Locks());
+            case "recovery":return Json.Of(RecoveryView());
+            case "usage":return Json.Of(new{claude=ReadData("claude.js"),codex=ReadData("codex.js")});
+            case "usage/agents":return Json.Of(ReadData("activity.js"));
+            case "skills":return Json.Of(ReadData("roster.json"));
+            case "goals":return Json.Of(ReadData("goals.json"));
+            case "events":return Json.Of(Events(p));
+            case "messages":case "inbox":return Json.Of(Inbox(Valid(actor)));
+        }
+        if(cmd=="register")cmd="join";
+        if(actor!=settings.OperatorName||!(cmd=="approve"||cmd=="revoke"||cmd=="send"&&Restricted(Arg(p,"to"))))Valid(actor);
+        string key=Arg(p,"request-id"),fingerprint=null;
+        if((cmd=="approve"||cmd=="revoke")&&key!="")throw new ArgumentException("Overrides cannot use replay keys");
+        if(key!=""){
+            if(!Regex.IsMatch(key,@"^[a-zA-Z0-9._-]{1,80}$"))throw new ArgumentException("Invalid request ID");
+            key=actor+"."+key;
+            fingerprint=Json.Of(new SortedDictionary<string,string>(p.Where(k=>k.Key!="authorization").ToDictionary(k=>k.Key,k=>k.Value)));
+            var earlier=db.Run("SELECT input FROM replies WHERE id=?",key);
+            if(earlier.Count!=0){
+                if(earlier[0]!=fingerprint)throw new ArgumentException("Request ID already used");
+                if(cmd=="request"||cmd=="renew"){
+                    string old=Json.Read<Ticket>(db.Run("SELECT data FROM replies WHERE id=?",key)[0]).Id;
+                    var current=s.Tickets.FirstOrDefault(x=>x.Id==old);
+                    if(current==null)throw new ArgumentException("Ticket expired");
+                    return Json.Of(current);
+                }
+                return db.Run("SELECT data FROM replies WHERE id=?",key)[0];
+            }
+        }
+        string result;db.Run("BEGIN IMMEDIATE");
+        try{
+            switch(cmd){
+                case "report":result=Json.Of(Report(actor,p));break;
+                case "set":case "join":case "done":case "leave":case "heartbeat":
+                    Work(cmd,actor,p);result=Json.Of(s.Agents[actor]);break;
+                case "approve":case "request":case "renew":case "release":case "cancel":case "revoke":
+                    result=Json.Of(Queue(cmd,actor,p));break;
+                case "send":case "reply":case "read":result=Json.Of(Post(cmd,actor,p));break;
+                default:throw new ArgumentException("Unknown command");
+            }
+            if(key!="")db.Run("INSERT INTO replies(id,input,data) VALUES(?,?,?)",key,fingerprint,result);
+            Commit();
+        }catch{Rollback();throw;}
+        if(cmd=="send"||cmd=="reply")Export();
+        if(changed||cmd=="heartbeat"&&now-lastBoard>=10000)Publish();return result;
+    }
+    void Rollback(){try{db.Run("ROLLBACK");}finally{Load();}}
+    public void Dispose(){
+        if(db==null)return;
+        db.Run("BEGIN IMMEDIATE");s.Orderly=true;Event("relay.stopped","relay",null);Commit();db.Dispose();db=null;
+    }
+ }
+}
