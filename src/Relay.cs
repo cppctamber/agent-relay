@@ -195,10 +195,9 @@ namespace AgentRelay {
         Tick(time);string cmd=Need(p,"cmd");
         string actor=Arg(p,"as");
         if(cmd=="observe"){
-            string who=Valid(Need(p,"for"));
-            if(Restricted(actor)||!Restricted(who))throw new ArgumentException("Only a lead or the coordinator observing restricted presence");
             Authenticate(cmd,actor,p);
-            if(!Lead(actor,who)&&!Coordinator(actor,p))throw new ArgumentException("Use a lead of the agent's provider, or the coordinator with the coordinator key");
+            string who=Valid(Need(p,"for"));
+            if(Restricted(actor)||!Restricted(who)||!Lead(actor,who)&&!Coordinator(actor,p))throw new ArgumentException("Only the coordinator or a lead may observe restricted agents.");
             var observed=Need(p,"state");
             if(observed!="active"&&observed!="offline")throw new ArgumentException("Use active or offline");
             db.Run("BEGIN IMMEDIATE");

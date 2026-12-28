@@ -154,6 +154,8 @@ namespace AgentRelay {
                 Denied(()=>Call("revoke",c,"ticket","none","reason","test"),"a lead cannot revoke");
                 Denied(()=>Call("send",c,"to",codexGuest,"subject","in","body","no"),"a lead cannot message a restricted agent");
                 Denied(()=>Call("observe",b,"for",restricted,"state","active","coordinator",lead),"no nonlead presence reports");
+                Check(Refusal(()=>Raw("observe",b,"for",restricted,"state","active")).Contains("token"),"observe checks the token before the role");
+                Check(Refusal(()=>Call("observe",b,"for",restricted,"state","active")).Contains("Only the coordinator or a lead may observe restricted agents."),"observe refusal wording");
                 Call("register",restricted,"now","private-test-label","session","private-token");
                 var limited=Call("status",a);
                 Check(limited.Contains(restricted)&&!limited.Contains("private-test-label")&&!limited.Contains("private-token"),"presence only");
