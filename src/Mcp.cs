@@ -16,6 +16,8 @@ namespace AgentRelay {
     readonly bool writes;
     // The session token stays in this process. Tool calls cannot see, supply or replace it.
     string token="";
+    // The coordinator key, from RELAY_COORDINATOR, for the coordinator's own bridge. Added to mail calls only, never shown.
+    readonly string coordinatorKey;
     readonly Dictionary<string,Tool> tools = new Dictionary<string,Tool>();
     int phase;
     sealed class Tool {
@@ -61,6 +63,7 @@ namespace AgentRelay {
         if(enabled.Length>0&&(actor==""||!Regex.IsMatch(session,@"^[a-zA-Z0-9_.-]{1,100}\z")))throw new ArgumentException("Write tools require --as and --session");
         writes=enabled.Length>0;
         if(actor!=""&&session!="")token=Environment.GetEnvironmentVariable("RELAY_TOKEN")??"";
+        coordinatorKey=actor!=""?Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"":"";
         Add("status","Inspect team tasks, conflicts, roles, presence and reservations before starting work.");
         Add("goals","Read local goals, owners and next decisions.");
         Add("skills","Read the local agent skills catalogue.");
@@ -82,9 +85,9 @@ namespace AgentRelay {
         }
         if(enabled.Contains("mail")){
             Add("read","Acknowledge a message addressed to this agent.","*id",true);
-            Add("send","Send only with user authorization. To is an agent name, or role:<name> for one copy to each current holder. Expires is in hours. Supersedes names an earlier message of yours that this one replaces. Reuse the request ID for retries of this same message.","*to *subject *body *request-id expires supersedes",true);
+            Add("send","Mail stamped Authority coordinator or lead, and replies on its threads, need no user permission by default; ask your user before other mail unless your operator set another policy. To is an agent name, role:<name>, provider:<name>, all, or a comma list; one copy goes to each recipient. provider: and all need the coordinator key or a lead for its own provider. Expires is in hours. Supersedes names an earlier message of yours that this one replaces. Reuse the request ID for retries of this same message.","*to *subject *body *request-id expires supersedes",true);
             Add("supersede","Mark an earlier message of yours superseded, with every copy if it was a broadcast.","*id",true);
-            Add("reply","Reply only with user authorization. Supply the parent message ID and a unique retry key.","*id *body *request-id",true);
+            Add("reply","Replies to mail stamped Authority coordinator or lead need no user permission by default; ask your user before other replies unless your operator set another policy. Supply the parent message ID and a unique retry key.","*id *body *request-id",true);
         }
         if(enabled.Contains("queue")){
             Add("request","Queue one resource. Seconds is a decimal string. Only a granted ticket permits work.","*resource *seconds *purpose *request-id approval",true);
@@ -134,6 +137,7 @@ namespace AgentRelay {
         if(session!="")p["session"]=session;
         foreach(var kv in args)p.Add(kv.Key,(string)kv.Value);
         if(token!="")p["token"]=token;
+        if(coordinatorKey!=""&&(tool.Command=="send"||tool.Command=="reply"||tool.Command=="supersede"))p["coordinator"]=coordinatorKey;
         if(Encoding.UTF8.GetByteCount(Json.Of(p))>64000)return Content("Request exceeds the pipe limit.",true);
         try{
             return Content(Strip(request(p)),false);
