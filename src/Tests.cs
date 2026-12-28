@@ -12,6 +12,9 @@ namespace AgentRelay {
     static string Refusal(Action a){
         try{a();}catch(ArgumentException e){total++;return e.Message;}throw new Exception("Expected a refusal");
     }
+    static Dictionary<string,object>[] Box(string who,params string[] args){
+        return ((System.Collections.IEnumerable)Json.Read<Dictionary<string,object>>(Call("inbox",who,args))["mail"]).Cast<Dictionary<string,object>>().ToArray();
+    }
     static Relay relay; static long clock;
     static readonly Dictionary<string,string> tokens=new Dictionary<string,string>(),sessions=new Dictionary<string,string>();
     // Raw sends exactly the supplied fields. Call adds the actor's session and token and keeps any token issued.
@@ -321,6 +324,35 @@ namespace AgentRelay {
                 clock+=121000;relay.Tick(clock);
                 Denied(()=>Call("heartbeat",a),"work not resumed within the grace is interrupted");
                 Check(Json.Read<Agent>(Call("heartbeat",b)).Name==b,"a session that resumed keeps working after the grace");
+                string key2=File.ReadAllText(coordinatorKey);
+                var first=Json.Read<Message>(Call("send",a,"to",b,"subject","Plan","body","old plan"));
+                clock+=60000;
+                var second=Json.Read<Message>(Call("send",a,"to",b,"subject","Plan","body","new plan","supersedes",first.Id));
+                var box=Box(b);
+                Check((string)box[0]["Id"]==second.Id&&Convert.ToInt64(box[0]["Age"])==0&&(string)box[0]["State"]=="unread","inbox lists newest first with age and state");
+                Check(!box.Any(x=>(string)x["Id"]==first.Id),"superseded mail is hidden by default");
+                var old=Box(b,"all","true").First(x=>(string)x["Id"]==first.Id);
+                Check((string)old["State"]=="superseded"&&(string)old["SupersededBy"]==second.Id&&Convert.ToInt64(old["Age"])==60000,"superseded mail points to its replacement");
+                Denied(()=>Call("supersede",c,"id",second.Id),"only the sender supersedes");
+                Denied(()=>Call("reply",b,"id",second.Id,"body","x","supersedes",first.Id),"supersede only with send");
+                var fromB=Json.Read<Message>(Call("send",b,"to",c,"subject","Note","body","note"));
+                Denied(()=>Call("supersede",a,"id",fromB.Id),"superseding another sender's mail needs the coordinator key");
+                Call("supersede",a,"id",fromB.Id,"coordinator",key2);
+                Check((string)Box(c,"all","true").First(x=>(string)x["Id"]==fromB.Id)["State"]=="superseded","the coordinator supersedes any message");
+                var both=Json.Read<Dictionary<string,object>>(Call("send",a,"to",b+","+c,"subject","Both","body","to both"));
+                Call("supersede",a,"id",(string)((System.Collections.IEnumerable)both["Messages"]).Cast<Dictionary<string,object>>().First()["Id"]);
+                Check(!Call("inbox",c).Contains("to both")&&!Call("inbox",b).Contains("to both"),"superseding one broadcast copy covers every copy");
+                Denied(()=>Call("send",a,"to",b,"subject","x","body","y","expires","0"),"expiry must be positive");
+                Call("send",a,"to",b,"subject","Soon","body","short lived","expires","1");
+                Call("read",b,"id",second.Id);
+                Check(!Box(b,"unread","true").Any(x=>(string)x["Id"]==second.Id)&&Box(b).Any(x=>(string)x["Id"]==second.Id),"unread hides read mail");
+                clock+=2*3600000;
+                Check(!Call("inbox",b).Contains("short lived")&&Box(b,"all","true").Any(x=>(string)x["State"]=="expired"),"expired mail is hidden by default");
+                var recent=Json.Read<Message>(Call("send",a,"to",b,"subject","Recent","body","recent"));
+                var lately=Box(b,"since","1");
+                Check(lately.Length==1&&(string)lately[0]["Id"]==recent.Id,"since keeps mail from the last hours");
+                Check(Convert.ToInt32(Json.Read<Dictionary<string,object>>(Call("inbox",b))["hidden"])>=3,"hidden counts what the filters left out");
+                Call("heartbeat",b);
                 kept=Ask(b,"gpu");
                 Call("renew",b,"ticket",kept.Id,"worker",System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
             }

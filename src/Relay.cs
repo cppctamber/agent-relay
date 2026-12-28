@@ -151,8 +151,19 @@ namespace AgentRelay {
             }catch(IOException){}catch(UnauthorizedAccessException){}
         }
     }
-    object Inbox(string who){
-        var mail=db.Run("SELECT data FROM mail WHERE recipient=? ORDER BY rowid DESC LIMIT 100",who).Select(x=>Json.Read<Message>(x)).ToArray();
+    string MailState(Message m){
+        return m.SupersededAt.HasValue?"superseded":m.Expires.HasValue&&now>=m.Expires.Value?"expired":m.ReadAt.HasValue?"read":"unread";
+    }
+    // Newest first, each with its Age in milliseconds and its State. Superseded and expired mail is hidden unless all is true.
+    // unread keeps only unread mail; since keeps mail from the last given hours. Hidden counts what the filters left out.
+    object Inbox(string who,Dictionary<string,string> p){
+        double hours=0;
+        if(p.ContainsKey("since")&&(!Double.TryParse(p["since"],System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out hours)||!(hours>0)))throw new ArgumentException("--since takes a positive number of hours");
+        bool all=Arg(p,"all")=="true",unread=Arg(p,"unread")=="true";
+        var items=db.Run("SELECT data FROM mail WHERE recipient=? ORDER BY rowid DESC LIMIT 100",who).Select(x=>Json.Read<Message>(x)).ToArray();
+        var mail=items.Select(m=>new{m,state=MailState(m)})
+            .Where(x=>(all||x.state=="unread"||x.state=="read")&&(!unread||x.state=="unread")&&(hours==0||x.m.At>=now-(long)(hours*3600000)))
+            .Select(x=>{var d=Json.Read<Dictionary<string,object>>(Json.Of(x.m));d["Age"]=now-x.m.At;d["State"]=x.state;return d;}).ToArray();
         var legacy=new List<object>();string status="available";
         string path=Path.Combine(settings.ProjectMail,Valid(who));
         try {
@@ -160,7 +171,21 @@ namespace AgentRelay {
                 legacy.Add(new {file=f.Name,at=new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeMilliseconds()});
             }
         } catch(IOException){status="unavailable";}catch(UnauthorizedAccessException){status="unavailable";}
-        return new {mail,legacy,status};
+        return new {mail,hidden=items.Length-mail.Length,legacy,status};
+    }
+    // Marks a message superseded, and every copy of the same broadcast with it. Only its sender, or the coordinator, may.
+    void Supersede(string actor,Dictionary<string,string> p,string id,string by){
+        string data=db.Run("SELECT data FROM mail WHERE id=?",id).FirstOrDefault();
+        if(data==null)throw new ArgumentException("Unknown message "+id);
+        var old=Json.Read<Message>(data);
+        if(old.From!=actor&&!Coordinator(actor,p))throw new ArgumentException("Only the sender, or the coordinator with its key, may supersede a message");
+        var rows=old.Target==null?new List<string>{data}:db.Run("SELECT data FROM mail WHERE data LIKE ?","%\"Thread\":\""+old.Thread+"\"%");
+        foreach(string row in rows){
+            var m=Json.Read<Message>(row);
+            if(m.SupersededAt.HasValue||m.Target!=old.Target||m.From!=old.From||m.At!=old.At)continue;
+            m.SupersededAt=now;m.SupersededBy=by;db.Run("UPDATE mail SET data=? WHERE id=?",Json.Of(m),m.Id);
+        }
+        Event("mail.superseded",actor,new{id,by,old.Thread,old.Target});
     }
     object Post(string command,string actor,Dictionary<string,string> p){
         if(command=="read"){
@@ -174,7 +199,17 @@ namespace AgentRelay {
             return old;
         }
         string key=Guid.NewGuid().ToString("N"),to=Arg(p,"to"),subject=One(Arg(p,"subject")),thread=key;
-        if(command=="send"&&(to=="all"||to.Contains(",")||to.Contains(":")))return Fanout(actor,p,to,subject,Arg(p,"body"));
+        long? expires=null;double hours;
+        if(p.ContainsKey("expires")){
+            if(!Double.TryParse(p["expires"],System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out hours)||!(hours>0&&hours<=720))throw new ArgumentException("--expires takes 0 to 720 hours");
+            expires=now+(long)(hours*3600000);
+        }
+        if(command!="send"&&p.ContainsKey("supersedes"))throw new ArgumentException("Use supersedes with send");
+        if(command=="send"&&(to=="all"||to.Contains(",")||to.Contains(":"))){
+            var copies=Fanout(actor,p,to,subject,Arg(p,"body"),thread,expires);
+            if(p.ContainsKey("supersedes"))Supersede(actor,p,Need(p,"supersedes"),thread);
+            return copies;
+        }
         if(command=="reply"){
             string prior=db.Run("SELECT data FROM mail WHERE id=? AND recipient=?",Need(p,"id"),actor).FirstOrDefault();
             if(prior==null)throw new ArgumentException("Unknown parent");
@@ -182,18 +217,20 @@ namespace AgentRelay {
             to=parent.From;subject=parent.Subject;thread=parent.Thread;
         }
         if(Restricted(to)&&(!Operator(actor,p)||command!="send"||p.ContainsKey("request-id")))throw new ArgumentException("Restricted. Only the authorized Claude coordinator or the local operator may message this agent. Codex cannot contact it.");
-        return Deliver(key,actor,to,subject,Arg(p,"body"),thread,null);
+        var sent=Deliver(key,actor,to,subject,Arg(p,"body"),thread,null,expires);
+        if(command=="send"&&p.ContainsKey("supersedes"))Supersede(actor,p,Need(p,"supersedes"),thread);
+        return sent;
     }
-    Message Deliver(string id,string from,string to,string subject,string body,string thread,string target){
+    Message Deliver(string id,string from,string to,string subject,string body,string thread,string target,long? expires){
         if(String.IsNullOrWhiteSpace(body)||body.Length>12000||String.IsNullOrWhiteSpace(subject))throw new ArgumentException("Supply a subject and body up to 12000 characters");
-        var m=new Message{Id=id,At=now,From=from,To=Valid(to),Subject=subject,Body=body,Thread=thread,Target=target};
+        var m=new Message{Id=id,At=now,From=from,To=Valid(to),Subject=subject,Body=body,Thread=thread,Target=target,Expires=expires};
         db.Run("INSERT INTO mail(id,recipient,data) VALUES(?,?,?)",m.Id,to,Json.Of(m));
         if(!Restricted(to))Event("mail.sent",from,new {m.Id,m.To,m.Thread,m.Target});return m;
     }
     // One copy to each recipient of a comma-separated target list: agent names, role:<name>, provider:<prefix> or all.
     // all and provider: need the coordinator, or a lead for its own provider. Role addressing is open to every agent.
     // Copies share one thread and record the target, so replies go to the sender. An unknown role or no recipient is refused.
-    object Fanout(string actor,Dictionary<string,string> p,string to,string subject,string body){
+    object Fanout(string actor,Dictionary<string,string> p,string to,string subject,string body,string thread,long? expires){
         var names=new List<string>();var held=Holders();
         foreach(string part in to.Split(',').Select(x=>x.Trim())){
             string[] list;
@@ -211,8 +248,7 @@ namespace AgentRelay {
         }
         var targets=names.Where(n=>n!=actor).Distinct().ToArray();
         if(targets.Length==0)throw new ArgumentException("No recipient for "+to+" other than the sender. Nothing was sent.");
-        string thread=Guid.NewGuid().ToString("N");
-        return new{Target=to,Thread=thread,Messages=targets.Select(n=>Deliver(Guid.NewGuid().ToString("N"),actor,n,subject,body,thread,to)).ToArray()};
+        return new{Target=to,Thread=thread,Messages=targets.Select(n=>Deliver(Guid.NewGuid().ToString("N"),actor,n,subject,body,thread,to,expires)).ToArray()};
     }
     object ReadData(string name){
         try{
@@ -271,7 +307,7 @@ namespace AgentRelay {
         if(actor!=settings.OperatorName||!(cmd=="approve"||cmd=="revoke"||cmd=="send"&&Restricted(Arg(p,"to")))){
             Valid(actor);fresh=Authenticate(cmd,actor,p);
         }
-        if(cmd=="messages"||cmd=="inbox")return Json.Of(Inbox(actor));
+        if(cmd=="messages"||cmd=="inbox")return Json.Of(Inbox(actor,p));
         string key=Arg(p,"request-id"),fingerprint=null;
         if((cmd=="approve"||cmd=="revoke")&&key!="")throw new ArgumentException("Overrides cannot use replay keys");
         if(key!=""){
@@ -301,6 +337,7 @@ namespace AgentRelay {
                     result=Json.Of(Queue(cmd,actor,p));break;
                 case "send":case "reply":case "read":result=Json.Of(Post(cmd,actor,p));break;
                 case "role":result=Json.Of(Role(actor,p));break;
+                case "supersede":Supersede(actor,p,Need(p,"id"),null);result=Json.Of(new{superseded=Need(p,"id")});break;
                 default:throw new ArgumentException("Unknown command");
             }
             if(key!="")db.Run("INSERT INTO replies(id,input,data) VALUES(?,?,?)",key,fingerprint,result);

@@ -129,13 +129,14 @@ namespace AgentRelay {
         if(cmd=="role"){foreach(string field in new[]{"action","role","agents"})if(i<args.Length&&!args[i].StartsWith("--"))p[field]=args[i++];}
         else if(i<args.Length&&!args[i].StartsWith("--"))p["resource"]=args[i++];
         while(i<args.Length){
-            string k=args[i++];if(!k.StartsWith("--")||i>=args.Length)throw new ArgumentException("Expected --key value");
-            p.Add(k.Substring(2),args[i++]);
+            // A key with no value, such as --unread, is a flag set to true.
+            string k=args[i++];if(!k.StartsWith("--"))throw new ArgumentException("Expected --key value");
+            p.Add(k.Substring(2),i<args.Length&&!args[i].StartsWith("--")?args[i++]:"true");
         }
         if(!p.ContainsKey("as")&&Environment.GetEnvironmentVariable("RELAY_AGENT")!=null)p["as"]=Environment.GetEnvironmentVariable("RELAY_AGENT");
         if(cmd!="mcp"&&!p.ContainsKey("token")&&Environment.GetEnvironmentVariable("RELAY_TOKEN")!=null)p["token"]=Environment.GetEnvironmentVariable("RELAY_TOKEN");
         if(cmd=="revoke"||cmd=="approve"||cmd=="send")p["authorization"]=Environment.GetEnvironmentVariable("RELAY_OPERATOR")??"";
-        if(cmd=="send"||cmd=="report"||cmd=="observe"||cmd=="stop"||cmd=="role")p["coordinator"]=Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"";
+        if(cmd=="send"||cmd=="report"||cmd=="observe"||cmd=="stop"||cmd=="role"||cmd=="supersede")p["coordinator"]=Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"";
         return p;
     }
     public static int Main(string[] args){
@@ -148,6 +149,7 @@ namespace AgentRelay {
             if(args.Length==0||args[0]=="help"){
                 Console.WriteLine("Relay mcp | status | agents | roles | free | recovery | usage | get /usage/agents | goals | skills | events | watch | locks | ping | stop");
                 Console.WriteLine("Relay role set <role> <agent>[,<agent>] | role clear <role>   (coordinator token and RELAY_COORDINATOR)");
+                Console.WriteLine("Relay inbox [--unread] [--since hours] [--all] | send ... [--expires hours] [--supersedes id] | supersede --id id");
                 Console.WriteLine("Relay set --state free --context-loaded \"skill-a,area:x\"   |   send --to role:<name> --subject s --body b");
                 Console.WriteLine("Relay set --as codex-name --now task --touch scope --next task --plan scope --checkpoint note");
                 Console.WriteLine("Relay register | heartbeat | done | leave | inbox | send | read | reply | request | renew | cancel | release --as provider-name [--session id]");

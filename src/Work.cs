@@ -92,6 +92,11 @@ namespace AgentRelay {
     public long? ReadAt {get;set;}
     // The broadcast target a copy was sent to, such as role:docs, provider:codex or all, or null for mail to one agent.
     public string Target {get;set;}
+    // After this time the message is expired and hidden from the default inbox.
+    public long? Expires {get;set;}
+    // When the sender or the coordinator superseded the message, and the thread of its replacement if there is one.
+    public long? SupersededAt {get;set;}
+    public string SupersededBy {get;set;}
  }
  internal sealed partial class Relay {
     static string Valid(string s){
