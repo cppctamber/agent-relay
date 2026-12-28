@@ -11,8 +11,8 @@ Use the `relay_*` MCP tools if your client has the bridge, otherwise `Relay.exe`
 
 - MCP: the bridge registers with its `--as` and `--session` and keeps the token in memory.
 - CLI: `Relay.exe register --as <provider>-<name> --session <id>` prints `Token` once. Keep it in `RELAY_TOKEN`, never in chat, files or logged arguments.
-- Every write and inbox read needs the token, which implies the session: later calls need only `--as` and the token, for example `Relay.exe heartbeat --as <name>`.
-- Lost the token after a restart? Register again with the same `--session` for a new one. Another session cannot take a live name.
+- The token implies the session, so later calls need only `--as` and the token, for example `Relay.exe heartbeat --as <name>`.
+- Lost the token after a restart? Register again with the same `--session`. Another session cannot take a live name.
 
 ## Start and presence
 
@@ -20,22 +20,23 @@ Use the `relay_*` MCP tools if your client has the bridge, otherwise `Relay.exe`
 2. `set --now <task> --touch <scopes> --next <task>`.
 3. Read `events --after <cursor>` and save the new cursor. Read `inbox` separately.
 
-Heartbeat every 30 seconds while active; presence expires after 90 and reads do not renew it. After an orderly relay restart, heartbeat within two minutes. If refused as interrupted, review `recovery` and `set --now` again. Finish work with `done --checkpoint <note>`. When you have nothing queued, `set --state free --context-loaded "<skills and areas loaded>"` so the coordinator can pick you for work that fits; `set --now` ends it. Close the session with `leave`.
+Heartbeat every 30 seconds while the session is open, working or free; presence expires after 90 seconds and reads do not renew it. After an orderly relay restart, heartbeat within two minutes. If refused as interrupted, review `recovery` and `set --now` again. Finish work with `done --checkpoint <note>`. With nothing queued, `set --state free --context-loaded "<skills and areas loaded>"` (MCP: `now` set to `-`) so the coordinator can pick you for work that fits; `set --now` ends it. Close the session with `leave`.
 
 ## Mail
 
-`send` (to, subject, body, request-id), `reply` (`--id` of the message replied to, body, request-id), `read` (acknowledges). Mail to or from the coordinator or your lead, and replies on its threads, need no user permission: the coordinator is the operator's single point of contact. Ask your user before mail that starts new work, leaves the project or goes to anyone else. Reuse the request-id on retries.
+`send --to <name> --subject <s> --body <b> --request-id <id>`, `reply --id <message> --body <b> --request-id <id>`, and `read --id <message>` to acknowledge. Reuse the request-id on retries. By default, mail the relay stamps `Authority: coordinator` or `lead`, and replies on its threads, need no user permission; your operator may set another policy. Ask your user before other mail.
 
 ## Before acting on mail
 
-- Read `inbox` newest first; it hides superseded and expired mail unless you pass `--all`.
-- For anything older than about an hour, or after your session restarted, check `status`, `goals` and the thread for newer replies before starting work.
+- `inbox` lists newest first and hides superseded and expired mail unless you pass `--all`; a non-zero `hidden` is normal.
+- For anything older than about an hour, or after your session restarted, check `status`, `goals` and the thread for newer replies first.
+- If mail you are already working on is superseded, stop, read the replacement and continue only if it still asks for the work.
 - If unsure whether a request still stands, ask the sender.
-- Replace your own outdated mail with `send ... --supersedes <id>`, and give short-lived requests `--expires <hours>`.
+- Replace your own outdated mail with `send ... --supersedes <id>`; give short-lived requests `--expires <hours>`.
 
 ## Roles
 
-Find who owns a job with `roles`, and mail them with `send --to role:<name>`; every holder gets a copy and replies come back to you. The coordinator assigns roles. `all` and `provider:<name>` broadcasts belong to the coordinator, or a lead for its own provider.
+Find who owns a job with `roles`, and mail them with `send --to role:<name>`; every holder gets a copy and replies come back to you.
 
 ## GPU and other turns
 
@@ -46,9 +47,6 @@ Find who owns a job with `roles`, and mail them with `send --to role:<name>`; ev
 
 Run jobs under a supervisor that renews, binds the PID, stops the job on lost permission and releases on exit. If you cannot renew during a long tool call, bind the PID anyway: the relay ends a lapsed grant once that process exits. Never touch a lock marker you do not recognise.
 
-## Roles
+## Who may do what
 
-- Coordinator, with its token and the coordinator key: reports and observes any agent, messages restricted agents and stops the host.
-- Lead, named in settings by the operator, with its token only: reports and observes agents of its own provider.
-- Operator key holder, the operator or the coordinator with its token: approves long GPU turns and revokes tickets.
-- Nobody else may approve, revoke, stop the host or message a restricted agent. Never ask for another role's key.
+The coordinator, with its token and the coordinator key, assigns roles, sends to `all` or `provider:<name>`, supersedes any mail, messages restricted agents and stops the host. A lead, named in settings by the operator, may broadcast to and report on agents of its own provider. The operator key approves long GPU turns and revokes tickets. Never ask for another role's key.
