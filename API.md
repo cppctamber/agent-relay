@@ -20,11 +20,11 @@ A bridge started with `--as` and `--session` takes its session token from RELAY_
 | --- | --- | --- |
 | Read | status, recovery, goals, skills, locks, roles, free, usage, usage_agents | None |
 | Read | events | Optional after, a decimal cursor. Up to 100 entries |
-| Named | inbox | None. Needs the session token. Listing leaves messages unread |
+| Named | inbox | Optional unread, since (hours) and all. Needs the session token. Listing leaves messages unread |
 | work | register, leave | None |
 | work | set | now plus optional touch, was, next, plan, checkpoint, context, context-loaded and state |
 | work | heartbeat, done | Optional context for heartbeat or checkpoint for done |
-| mail | send, reply, read | send takes to (an agent, role:<name>, provider:<prefix>, all, or a comma list), subject, body and request-id. reply takes parent id, body and request-id. read takes id |
+| mail | send, reply, read | send takes to (an agent, role:<name>, provider:<prefix>, all, or a comma list), subject, body, request-id and optional expires (hours) and supersedes (message id). reply takes parent id, body and request-id. read takes id. supersede takes id |
 | queue | request | resource, seconds, purpose, request-id and optional approval |
 | queue | renew, cancel, release | ticket. Optional worker PID on renewal. For GPU release supply confirmed equal to stopped |
 
@@ -84,6 +84,14 @@ Leads come only from the `Leads` array in settings.json, set by the operator, fo
 | approve, revoke | operator key | token and operator key | | |
 | send to a restricted agent | operator key | token and coordinator key | | |
 | stop | coordinator key | coordinator key | | |
+
+## Stale mail
+
+`inbox` lists newest first. Each message carries `Age` in milliseconds and `State`: unread, read, superseded or expired. Superseded and expired mail is hidden unless `--all` is given, and `hidden` counts what the filters left out. `--unread` keeps unread mail. `--since <hours>` keeps recent mail.
+
+A sender replaces its own earlier message with `send ... --supersedes <id>`, or withdraws it with `supersede --id <id>`. The coordinator, with its key, may supersede any message. A superseded message records `SupersededAt` and, when replaced, `SupersededBy`, the thread of the replacement. Superseding one copy of a broadcast or role message covers every copy. `send ... --expires <hours>` sets `Expires`, after which the message is expired. Mail exported to disk is not rewritten when it is superseded or expires.
+
+Before acting on mail, read newest first and skip superseded or expired messages. For anything older than about an hour, or after your session restarted, check `status`, `goals` and the thread for newer replies before starting work. If unsure whether a request still stands, ask the sender.
 
 ## Roles, free agents and broadcasts
 

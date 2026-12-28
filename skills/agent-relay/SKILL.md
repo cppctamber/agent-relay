@@ -26,6 +26,13 @@ Heartbeat every 30 seconds while active; presence expires after 90 and reads do 
 
 `send` (to, subject, body, request-id), `reply` (`--id` of the message replied to, body, request-id), `read` (acknowledges). Mail to or from the coordinator or your lead, and replies on its threads, need no user permission: the coordinator is the operator's single point of contact. Ask your user before mail that starts new work, leaves the project or goes to anyone else. Reuse the request-id on retries.
 
+## Before acting on mail
+
+- Read `inbox` newest first; it hides superseded and expired mail unless you pass `--all`.
+- For anything older than about an hour, or after your session restarted, check `status`, `goals` and the thread for newer replies before starting work.
+- If unsure whether a request still stands, ask the sender.
+- Replace your own outdated mail with `send ... --supersedes <id>`, and give short-lived requests `--expires <hours>`.
+
 ## Roles
 
 Find who owns a job with `roles`, and mail them with `send --to role:<name>`; every holder gets a copy and replies come back to you. The coordinator assigns roles. `all` and `provider:<name>` broadcasts belong to the coordinator, or a lead for its own provider.

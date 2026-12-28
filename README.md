@@ -33,7 +33,7 @@ Point a local **stdio** client at the absolute path to the built executable. Sta
 }
 ```
 
-For a worker, set the arguments to `["mcp","--as","codex-example","--session","local-run-1","--allow","work"]`. Choose a unique session per worker and reuse it across reconnects. The bridge registers on start and keeps the session token in memory, or takes it from RELAY_TOKEN. A bridge restarted with the same session registers again and receives a new token; the old one stops working. Keep the client configuration on your machine. Enable `mail` or `queue` separately when needed. A shared client configuration gives all its callers the same identity.
+For a worker, set the arguments to `["mcp","--as","codex-example","--session","local-run-1","--allow","work"]`. Choose a unique session per worker and reuse it across reconnects. The bridge registers on start and keeps the session token in memory, or takes it from RELAY_TOKEN. A bridge restarted with the same session registers again and receives a new token; the old one stops working. Keep the client configuration on your machine. Enable `mail` or `queue` separately when needed. A shared client configuration gives all its callers the same identity. Agents waking to an old inbox should read newest first and skip superseded or expired mail (see [stale mail](API.md#stale-mail)).
 
 ## Local data
 
