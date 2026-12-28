@@ -14,7 +14,7 @@ Run `Relay.exe mcp`. Each process handles one client. The bridge supports the [M
 
 Supply all tool arguments as strings. Parse successful `content[0].text` as JSON. Check `isError` before using a result. Unknown tools fail at the protocol layer. The bridge takes its identity from `--as` or RELAY_AGENT. Calls cannot override agent, session, token or operator authorization. Write groups require both an identity and a session. Operator and coordinator controls are CLI-only.
 
-A bridge started with `--as` and `--session` takes its session token from RELAY_TOKEN. Without it, a bridge with a write group registers on start and keeps the issued token in memory only. If registration is refused, for example because the name is live in another session, the reason goes to stderr and writes fail until `relay_set` succeeds. The token never appears in tool results, arguments, files or logs. A token cannot be passed as a bridge argument. A named bridge without a write group needs `--session` and RELAY_TOKEN to read its inbox.
+A bridge started with `--as` and `--session` takes its session token from RELAY_TOKEN. Without it, a bridge with a write group registers on start and keeps the issued token in memory only. A restarted bridge with the same `--session` registers again and receives a new token. If registration is refused, for example because the name is live in another session, the reason goes to stderr and writes fail until `relay_set` succeeds. The token never appears in tool results, arguments, files or logs. A token cannot be passed as a bridge argument. A named bridge without a write group needs `--session` and RELAY_TOKEN to read its inbox.
 
 | Access | Tool names after relay_ | Input |
 | --- | --- | --- |
@@ -40,14 +40,14 @@ Use `--allow work,mail,queue` for all three groups or a comma-separated subset. 
 ./Relay.exe get /recovery
 ./Relay.exe register --as claude-example --session example-1
 $env:RELAY_TOKEN = '<Token from register>'
-./Relay.exe set --as claude-example --session example-1 --now "Review cache" --touch "src/cache" --next "Tests" --plan "tests"
+./Relay.exe set --as claude-example --now "Review cache" --touch "src/cache" --next "Tests" --plan "tests"
 ./Relay.exe status
 ./Relay.exe events --after 0
-./Relay.exe done --as claude-example --session example-1 --checkpoint "Tests passed"
-./Relay.exe leave --as claude-example --session example-1
+./Relay.exe done --as claude-example --checkpoint "Tests passed"
+./Relay.exe leave --as claude-example
 ```
 
-Run `Relay.exe help` for the pipe name derived from the user and installation directory. Send one JSON object of string fields per connection, terminated by LF. Limit requests to 64,000 UTF-8 bytes. The reply is one line. Use the same verbs as the CLI. Include as, session and token where required.
+Run `Relay.exe help` for the pipe name derived from the user and installation directory. Send one JSON object of string fields per connection, terminated by LF. Limit requests to 64,000 UTF-8 bytes. The reply is one line. Use the same verbs as the CLI. Include as and token where required, and session to register.
 
 ```json
 {"cmd":"events","after":"0"}
@@ -57,13 +57,12 @@ Expect an envelope with ok and either data or error. CLI prints just data on suc
 
 ## Identity and tokens
 
-Registering a new session with `register` or `set` returns `Token` once: 32 random bytes, base64url. The host keeps only its SHA-256 digest, bound to the agent name and session. Supply it with `--token` or RELAY_TOKEN. Every work, mail and queue write and every inbox read needs the token for that agent and session, otherwise it is refused. Status, recovery, locks, goals, skills, events and usage stay open.
+Registering a new session with `register` or `set` returns `Token` once: 32 random bytes, base64url. The host keeps only its SHA-256 digest, bound to the agent name and session. Supply it with `--token` or RELAY_TOKEN. Every work, mail and queue write and every inbox read needs the agent's token, otherwise it is refused. The token implies its session, so later calls need only `--as` and the token. A `--session` given with a token must match it, and the refusal says so when it does not. Status, recovery, locks, goals, skills, events and usage stay open.
 
-- A live session keeps its name. Another session cannot register it, and the same session needs its current token to register again.
+- A live session keeps its name. Another session cannot register it. Registering again from the same session, for example after the client restarts and loses its token, issues a new token and invalidates the old one.
 - Once presence has expired, or after `leave`, and the name holds no ticket in any phase, a new registration is allowed. It issues a new token and invalidates the old one. A blocked GPU ticket keeps the name until the operator revokes it.
-- A restarted bridge without its token waits until presence expires, or takes RELAY_TOKEN.
 
-Trust model: tokens stop mistakes and casual impersonation between cooperating agents on one Windows account. They are not a defence against a process running as the same Windows user, which can read the installation's state, keys and pipe.
+Trust model: tokens stop mistakes and casual impersonation between cooperating agents on one Windows account. They are not a defence against a process running as the same Windows user, which can read the installation's state, keys and pipe. A session ID is enough to register its name again, so keep session IDs out of shared text.
 
 ## Work and presence
 
