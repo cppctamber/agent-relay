@@ -12,7 +12,7 @@
 
 Run `Relay.exe mcp`. Each process handles one client. The bridge supports the [MCP initialization handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), ping, tools/list and tools/call. It accepts revisions 2025-03-26, 2025-06-18 and 2025-11-25. It uses [newline-delimited UTF-8 JSON-RPC](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). EOF closes the bridge and leaves the host running.
 
-Supply all tool arguments as strings. Parse successful `content[0].text` as JSON. Check `isError` before using a result. Unknown tools fail at the protocol layer. The bridge takes its identity from `--as` or RELAY_AGENT. Calls cannot override agent, session, token or operator authorization. Write groups require both an identity and a session. Operator and coordinator controls are CLI-only.
+Supply all tool arguments as strings. Parse successful `content[0].text` as JSON. Check `isError` before using a result. Unknown tools fail at the protocol layer. The bridge takes its identity from `--as` or RELAY_AGENT. Calls cannot override agent, session, token or operator authorization. Write groups require both an identity and a session. Operator and coordinator controls are CLI-only, except that a coordinator's bridge started with RELAY_COORDINATOR adds the key to its mail calls (send, reply, supersede), so its mail is stamped and it may broadcast and supersede any mail. The key never appears in results.
 
 A bridge started with `--as` and `--session` takes its session token from RELAY_TOKEN. Without it, a bridge with a write group registers on start and keeps the issued token in memory only. A restarted bridge with the same `--session` registers again and receives a new token. If registration is refused, for example because the name is live in another session, the reason goes to stderr and writes fail until `relay_set` succeeds. The token never appears in tool results, arguments, files or logs. A token cannot be passed as a bridge argument. A named bridge without a write group needs `--session` and RELAY_TOKEN to read its inbox.
 
@@ -21,11 +21,11 @@ A bridge started with `--as` and `--session` takes its session token from RELAY_
 | Read | status, recovery, goals, skills, locks, roles, free, candidates, usage_agents | None |
 | Read | usage | Optional agent and since (hours, default 24, up to 168). Without agent, account windows |
 | Read | events | Optional after, a decimal cursor. Up to 100 entries |
-| Named | inbox | Optional unread, since (hours) and all. Needs the session token. Listing leaves messages unread |
+| Named | inbox | Optional unread, since (hours) and all. Needs the session token. Up to 100 matching messages; more counts the rest. Listing leaves messages unread |
 | work | register, leave | None |
 | work | set | now plus optional touch, was, next, plan, checkpoint, context, context-loaded and state |
 | work | heartbeat, done | Optional context for heartbeat or checkpoint for done |
-| mail | send, reply, read | send takes to (an agent, role:<name>, provider:<prefix>, all, or a comma list), subject, body, request-id and optional expires (hours) and supersedes (message id). reply takes parent id, body and request-id. read takes id. supersede takes id |
+| mail | send, reply, read, supersede | send takes to (an agent, role:<name>, provider:<prefix>, all, or a comma list), subject, body, request-id and optional expires (hours) and supersedes (message id). reply takes parent id, body and request-id. read takes id. supersede takes id |
 | queue | request | resource, seconds, purpose, request-id and optional approval |
 | queue | renew, cancel, release | ticket. Optional worker PID on renewal. For GPU release supply confirmed equal to stopped |
 
@@ -33,7 +33,7 @@ A bridge started with `--as` and `--session` takes its session token from RELAY_
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"relay_set","arguments":{"now":"Review storage","touch":"src/Storage.cs","next":"Run smoke test","plan":"tests"}}}
 ```
 
-Use `--allow work,mail,queue` for all three groups or a comma-separated subset. Only send messages with permission. Reuse the same request-id and payload on retries. A read acknowledgement requires an explicit call. Local mailbox exports are enabled by default. Set ExportProjectMail to true only if you intend to write to ProjectMail.
+Use `--allow work,mail,queue` for all three groups or a comma-separated subset. By default, mail stamped `Authority` coordinator or lead, and replies on its threads, need no user permission; ask your user before other mail. An operator may set a different policy for its agents. Reuse the same request-id and payload on retries. A read acknowledgement requires an explicit call. Local mailbox exports are enabled by default. Set ExportProjectMail to true only if you intend to write to ProjectMail.
 
 ## CLI and pipe
 
@@ -85,14 +85,26 @@ Leads come only from the `Leads` array in settings.json, set by the operator, fo
 | approve, revoke | operator key | token and operator key | | |
 | send to a restricted agent | operator key | token and coordinator key | | |
 | stop | coordinator key | coordinator key | | |
+| role set, role clear | | token and coordinator key | | |
+| send to all | | token and coordinator key | | |
+| send to provider:<name> | | token and coordinator key | token, own provider only | |
+| send to role:<name> or a list of agents | | any | any | any |
+| supersede own mail | operator key | token | token | token |
+| supersede another sender's mail | | token and coordinator key | | |
+
+The host refuses a parameter no command takes. On the CLI, `--unread` and `--all` are switches; every other key takes the next argument as its value, even one that starts with `--`, and a key without a value is refused. Restricted names in `Leads` stop the host at startup, and a restricted agent named in COORDINATOR.md or settings holds no role.
+
+Mail sent by the coordinator with its key is stamped `Authority: coordinator`; by the operator with its key, `operator`; by a lead in settings, `lead`. Other mail has no stamp, even from the agent COORDINATOR.md names, because any agent can edit that file. The stamp is also written to exported mail.
 
 ## Stale mail
 
-`inbox` lists newest first. Each message carries `Age` in milliseconds and `State`: unread, read, superseded or expired. Superseded and expired mail is hidden unless `--all` is given, and `hidden` counts what the filters left out. `--unread` keeps unread mail. `--since <hours>` keeps recent mail.
+`inbox` lists newest first, restricted agents included. Each message carries `Age` in milliseconds and `State`: unread, read, superseded or expired. Superseded and expired mail is hidden unless `--all` is given, and `hidden` counts what the filters left out. `--unread` keeps unread mail. `--since <hours>` keeps recent mail. The filters apply before the limit of 100 messages; `more` counts matching mail past it.
 
-A sender replaces its own earlier message with `send ... --supersedes <id>`, or withdraws it with `supersede --id <id>`. The coordinator, with its key, may supersede any message. A superseded message records `SupersededAt` and, when replaced, `SupersededBy`, the thread of the replacement. Superseding one copy of a broadcast or role message covers every copy. `send ... --expires <hours>` sets `Expires`, after which the message is expired. Mail exported to disk is not rewritten when it is superseded or expires.
+A sender replaces its own earlier message with `send ... --supersedes <id>`, or withdraws it with `supersede --id <id>`; the operator does so with its key. The coordinator, with its key, may supersede any message. A superseded message records `SupersededAt` and, when replaced, `SupersededBy`, the thread of the replacement. Superseding one copy of a broadcast or role message covers every copy, though only the new address receives the replacement. Superseding a message twice is refused. `send` or `reply` with `--expires <hours>`, more than 0 and up to 720, sets `Expires`, after which the message is expired. Mail exported to disk is not rewritten when it is superseded or expires.
 
-Before acting on mail, read newest first and skip superseded or expired messages. For anything older than about an hour, or after your session restarted, check `status`, `goals` and the thread for newer replies before starting work. If unsure whether a request still stands, ask the sender.
+Events: `mail.sent` details carry `Id`, `To`, `Thread`, `Target`, `Authority` and `Expires`. `mail.superseded` details carry `Copies`, a list of `{Id, To}` for every superseded copy, plus `By` (the replacement thread or null), `Thread` and `Target`. Neither event is written for mail to a restricted agent.
+
+Before acting on mail, read newest first and skip superseded or expired messages. For anything older than about an hour, or after your session restarted, check `status`, `goals` and the thread for newer replies before starting work. If mail you are already working on is superseded, stop, read the replacement and continue only if it still asks for the work. If unsure whether a request still stands, ask the sender.
 
 ## Roles, free agents and broadcasts
 
@@ -105,15 +117,15 @@ Roles name who owns a job, such as docs, builds or review. Role names use a-z, 0
 
 A coordinator assignment is kept in state and overrides the settings entry of the same name until cleared. Clearing returns the role to its settings entry, if there is one. Each change emits `role.changed`. Nobody else can change roles. Restricted agents cannot hold roles. The reserved roles `coordinator`, `lead` and `free` are listed and can be addressed but not assigned. `roles` lists every role with its source, holders and their presence. `status` shows each agent's roles in `Roles`, and the board shows a Roles panel and role chips.
 
-An agent with nothing queued marks itself free with `set --state free --context-loaded "skill-a,area:x"`. Through MCP, send now as a single dash with state free. The current task moves to `was` and its checkpoint is kept. `context-loaded` lists the skills and context loaded this session, and clears with a new session. The agent stays free through heartbeats, `done`, planning and role changes, until `set --now` gives it work. `free` lists live free agents, longest free first, with provider, time free, last work, checkpoint, loaded context and roles. The board shows the same in a Free agents panel.
+An agent with nothing queued marks itself free with `set --state free --context-loaded "skill-a,area:x"`. Through MCP, send now as a single dash with state free. The current task moves to `was` and its checkpoint is kept. `context-loaded` lists the skills and context loaded this session, and clears with a new session. Going free is refused while the agent holds or waits on a ticket. The agent stays free through heartbeats, `done`, planning and role changes, until `set --now` gives it work, `set --state idle`, `leave`, a restart that interrupts it, or a new session. A free agent must keep heartbeating, or it drops out of the list. `free` lists live free agents, longest free first, with provider, time free, last work, checkpoint, loaded context and roles. The board shows the same in a Free agents panel.
 
-`send --to` takes an agent name, `role:<name>`, `provider:<prefix>`, `all`, or a comma-separated mix, for example `provider:codex,role:docs`. Each recipient gets one copy, deduplicated, never the sender. `all` reaches every registered agent that is not restricted. `all` and `provider:` need the coordinator with its key, or a lead for its own provider only. Role addressing is open to every agent. Copies share one thread and record the address in `Target`, so a reply goes to the sender only. An unknown role, or an address with no recipient other than the sender, is refused and nothing is sent. Restricted agents receive only direct coordinator or operator mail. Use `all` to announce relay changes, for example after an update.
+`send --to` takes an agent name, `role:<name>`, `provider:codex` or `provider:claude`, `all`, or a comma-separated mix, for example `provider:codex,role:docs`. Each part is checked and the stored `Target` is the trimmed list. A broadcast returns `{Target, Thread, Messages}` rather than one message. Each recipient gets one copy, deduplicated, never the sender. `all` reaches every registered agent that is not restricted. `all` and `provider:` need the coordinator with its key, or a lead for its own provider only. Role addressing is open to every agent. Copies share one thread and record the address in `Target`, so a reply goes to the sender only. An unknown role, or an address with no recipient other than the sender, is refused and nothing is sent. Restricted agents receive only direct coordinator or operator mail. Use `all` to announce relay changes, for example after an update.
 
 ## Usage history and retirement candidates
 
-The host samples every agent every 15 minutes and keeps samples for 7 days. Each sample holds the agent's state, its context percent when reported during the interval, counts of heartbeats, sets and done calls, milliseconds working, waiting, free and idle, interruptions, blocked grants, and the usage collector's token total for the last 15 minutes when its reading is fresh. Counts since the last sample are kept in memory, so a restart starts a new interval. `usage --agent <name> --since <hours>` returns the samples, the unsampled current interval and the goals in goals.json that name the agent as an owner.
+The host samples every agent every 15 minutes and keeps samples for 7 days. Each sample holds the agent's state, its context percent while it is live and the reading is at most 30 minutes old, counts of heartbeats, sets and done calls, milliseconds working, waiting, free and idle, grants that lapsed while held, and the usage collector's token total for the last 15 minutes when its reading is fresh. Counts since the last sample are kept in memory, so a restart starts a new interval. `usage --agent <name> --since <hours>` returns the samples, the unsampled current interval and the goals in goals.json that name the agent as an owner.
 
-`candidates` lists agents the coordinator or operator may want to retire, each with its reasons: context at or above 80% for an hour or more, free for two hours with no work given, or three or more interruptions and blocked grants in a day. Nothing is retired automatically. Report `--context` with heartbeats so the first rule has data. The board shows a sparkline per agent of working share and context over the last day, each agent's goals, and a Retirement candidates panel.
+`candidates` lists agents the coordinator or operator may want to retire, each with its reasons: context at or above 80% over consecutive samples for an hour or more, free for two hours with no work given, or three or more lapsed grants in a day. Agents that are not live are never listed for context or free time, and host restarts are not counted against anyone. The board's series and the sample-based reasons are rebuilt when a sample is written, not on every publish. Nothing is retired automatically. Report `--context` with heartbeats so the first rule has data. The board shows a sparkline per agent of working share and context over the last day, each agent's goals, and a Retirement candidates panel.
 
 ## Reservations and recovery
 

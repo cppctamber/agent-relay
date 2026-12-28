@@ -49,12 +49,14 @@ Open `build/Usage.html` locally to see current work, plans, roles, free agents, 
 ## Verify and update
 
 ```powershell
+./build/Relay.exe test
 node src/activity.mjs --test
 node tests/mcp.mjs
 node tests/dashboard.mjs
+node tests/dispatch.mjs
 ```
 
-The MCP test uses a temporary installation, synthetic agents and a test resource. Run it in a normal Windows session where local named pipes are available. Tests do not require GPU access.
+The MCP test uses a temporary installation, synthetic agents and a test resource. Run it in a normal Windows session where local named pipes are available. `tests/dispatch.mjs` runs the Codex mail reader and needs PowerShell 7.2 (`pwsh.exe`); the other tests fall back to Windows PowerShell. Tests do not require GPU access.
 
 Before rebuilding an active installation, close clients and watchers, check `locks`, finish outstanding tickets, and stop the host with the coordinator key:
 
