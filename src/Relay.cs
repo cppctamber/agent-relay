@@ -62,7 +62,7 @@ namespace AgentRelay {
     // Marks work of sessions not seen since the given time as interrupted, and other entries offline.
     void Interrupt(long since){
         foreach(var a in s.Agents.Values.Where(x=>x.Seen<since)){
-            if(a.Now!=""&&a.ReportedBy==null)a.Interrupted=true;
+            if(a.Now!=""&&a.ReportedBy==null){a.Interrupted=true;Tally(a.Name).Interruptions++;}
             else a.State="offline";
         }
         changed=true;
@@ -92,7 +92,7 @@ namespace AgentRelay {
     }
     void Publish(){
         try{
-            var data=new{board=Board(),recovery=RecoveryView(),goals=ReadData("goals.json"),collector=ReadData("state/meter.json")};
+            var data=new{board=Board(),recovery=RecoveryView(),goals=ReadData("goals.json"),collector=ReadData("state/meter.json"),usage=new{series=Series(),candidates=Candidates()}};
             Json.Save(Path.Combine(root,"board.js"),"window.relay="+Json.Of(data)+";\n");
             var map=Json.Of(s.Agents.Values.Where(x=>!String.IsNullOrEmpty(x.Session)).ToDictionary(x=>x.Session,x=>x.Name));
             string bindings=Path.Combine(folder,"bindings.json");
@@ -109,7 +109,7 @@ namespace AgentRelay {
         }
     }
     void Step(long time){
-        now=time;
+        now=time;Account();
         if(grace!=0&&now>=grace){
             grace=0;db.Run("BEGIN IMMEDIATE");
             try{Interrupt(s.Started);Commit();}catch{Rollback();throw;}
@@ -119,7 +119,7 @@ namespace AgentRelay {
             try{var prev=Json.Of(s.Tickets);QueueTick();if(Json.Of(s.Tickets)!=prev)Commit();else db.Run("ROLLBACK");}
             catch{Rollback();throw;}
         }
-        Sweep();Grant();
+        Sweep();Grant();SampleUsage();
         if(now-lastScan>=15000){lastScan=now;Export();WatchLegacy();}
         if(changed||now-lastBoard>=30000)Publish();
     }
@@ -294,7 +294,8 @@ namespace AgentRelay {
             case "agents":case "status":return Json.Of(Board());
             case "locks":case "queue":return Json.Of(Locks());
             case "recovery":return Json.Of(RecoveryView());
-            case "usage":return Json.Of(new{claude=ReadData("claude.js"),codex=ReadData("codex.js")});
+            case "usage":return Json.Of(p.ContainsKey("agent")?History(p):new{claude=ReadData("claude.js"),codex=ReadData("codex.js")});
+            case "candidates":return Json.Of(Candidates());
             case "usage/agents":return Json.Of(ReadData("activity.js"));
             case "skills":return Json.Of(ReadData("roster.json"));
             case "goals":return Json.Of(ReadData("goals.json"));
@@ -344,6 +345,7 @@ namespace AgentRelay {
             Commit();
         }catch{Rollback();throw;}
         Sweep();Grant();
+        if(cmd=="heartbeat"||cmd=="set"||cmd=="join"||cmd=="done")Count(cmd,actor);
         if(cmd=="request"){
             var queued=s.Tickets.FirstOrDefault(x=>x.Id==Json.Read<Ticket>(result).Id);
             if(queued!=null)result=Json.Of(queued);

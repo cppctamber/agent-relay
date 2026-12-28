@@ -15,6 +15,7 @@ namespace AgentRelay {
     static Dictionary<string,object>[] Box(string who,params string[] args){
         return ((System.Collections.IEnumerable)Json.Read<Dictionary<string,object>>(Call("inbox",who,args))["mail"]).Cast<Dictionary<string,object>>().ToArray();
     }
+    const long Interval15=900000;
     static Relay relay; static long clock;
     static readonly Dictionary<string,string> tokens=new Dictionary<string,string>(),sessions=new Dictionary<string,string>();
     // Raw sends exactly the supplied fields. Call adds the actor's session and token and keeps any token issued.
@@ -362,6 +363,46 @@ namespace AgentRelay {
                 Check(held.Contains(kept.Id)&&held.Contains("\"Phase\":\"blocked\"")&&held.Contains("\"Worker\":0")&&File.Exists(config.GpuLock),"a Windows restart clears worker bindings and keeps the grant blocked");
                 Raw("revoke","operator","ticket",kept.Id,"reason","test","confirmed","stopped","authorization",File.ReadAllText(fakeKey));
                 Check(!File.Exists(config.GpuLock),"override after a restart removes our marker");
+            }
+            string root2=Path.Combine(root,"usage-check");Directory.CreateDirectory(root2);
+            var cfg2=new Settings{GpuProviders=new[]{"claude"},GpuLock=Path.Combine(root2,"gpu.lock"),ProjectMail=root2};
+            File.WriteAllText(Path.Combine(root2,"goals.json"),"[{\"title\":\"Ship\",\"state\":\"active\",\"owners\":[\"claude-busy\"]}]");
+            using(relay=new Relay(root2,cfg2,history,clock)){
+                const string busy="claude-busy",idle="claude-idle",flaky="claude-flaky";
+                Call("set",busy,"now","Long job","context","85");
+                Call("set",idle,"state","free","context-loaded","docs");
+                Call("set",flaky,"now","Fragile");
+                string op2=File.ReadAllText(Path.Combine(root2,"state","operator.key"));
+                for(int i=0;i<3;i++){
+                    var tk=Ask(flaky,"gpu");
+                    clock+=31000;relay.Tick(clock);
+                    Raw("revoke","operator","ticket",tk.Id,"reason","test","confirmed","stopped","authorization",op2);
+                    clock+=2100;Call("heartbeat",flaky);
+                }
+                for(int minute=0;minute<125;minute++){
+                    clock+=60000;
+                    if(minute==10)File.WriteAllText(Path.Combine(root2,"activity.js"),"window.activity={\"at\":"+clock+",\"rows\":{\"claude\":[{\"name\":\"Busy\",\"bins\":[{\"total\":500}]}]}};");
+                    Call("heartbeat",busy,"context","90");Call("heartbeat",idle);Call("heartbeat",flaky);
+                    relay.Tick(clock);
+                }
+                var hist=Json.Read<Dictionary<string,object>>(Call("usage",busy,"agent",busy,"since","3"));
+                var samples=((System.Collections.IEnumerable)hist["samples"]).Cast<Dictionary<string,object>>().ToArray();
+                Check(samples.Length==8&&samples.All(x=>Convert.ToInt32(x["Heartbeats"])>0&&Convert.ToInt64(x["Working"])>0&&Convert.ToDouble(x["Context"])==90),"15-minute samples record heartbeats, working time and context");
+                Check(samples.Count(x=>x["Tokens"]!=null&&Convert.ToInt64(x["Tokens"])==500)==1,"samples take fresh provider token counts from the collector");
+                Check(Json.Of(hist["goals"]).Contains("\"title\":\"Ship\""),"the usage view lists the goals an agent owns");
+                var idleSamples=((System.Collections.IEnumerable)Json.Read<Dictionary<string,object>>(Call("usage",idle,"agent",idle))["samples"]).Cast<Dictionary<string,object>>().ToArray();
+                Check(idleSamples.Length==8&&Convert.ToInt64(idleSamples[3]["Free"])==Interval15&&Convert.ToInt64(idleSamples[3]["Working"])==0,"free time is sampled");
+                Denied(()=>Call("usage",busy,"agent",busy,"since","200"),"the usage window is at most a week");
+                string cands=Call("candidates",busy);
+                Check(cands.Contains("\"name\":\"claude-busy\",\"reasons\":[\"context at or above 80% for 2"),"long high context makes a retirement candidate");
+                Check(cands.Contains("\"name\":\"claude-idle\",\"reasons\":[\"free for 2"),"long free time makes a retirement candidate");
+                Check(cands.Contains("\"name\":\"claude-flaky\",\"reasons\":[\"interrupted 0 and blocked 3 times in 24 h\"]"),"repeated blocked work makes a retirement candidate");
+                string board2=File.ReadAllText(Path.Combine(root2,"board.js"));
+                Check(board2.Contains("\"usage\":{\"series\":{\"claude-busy\":[{")&&board2.Contains("\"candidates\":[{"),"the board carries usage series and candidates");
+                clock+=8*86400000L;
+                Call("heartbeat",busy);
+                var pruned=((System.Collections.IEnumerable)Json.Read<Dictionary<string,object>>(Call("usage",busy,"agent",busy,"since","168"))["samples"]).Cast<object>().Count();
+                Check(pruned==1,"samples older than a week are pruned");
             }
             Denied(()=>new Relay(root,new Settings{Restricted=new[]{restricted},Roles=new Dictionary<string,string[]>{{"docs",new[]{restricted}}},GpuLock=config.GpuLock,ProjectMail=root},history,clock),"settings cannot give a restricted agent a role");
             Denied(()=>new Relay(root,new Settings{Roles=new Dictionary<string,string[]>{{"free",new[]{b}}},GpuLock=config.GpuLock,ProjectMail=root},history,clock),"settings cannot define a reserved role");

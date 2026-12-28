@@ -42,6 +42,8 @@ namespace AgentRelay {
         Run("CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)");
         Run("CREATE TABLE IF NOT EXISTS mail(id TEXT PRIMARY KEY, recipient TEXT, data TEXT, exported INTEGER DEFAULT 0)");
         Run("CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY, input TEXT, data TEXT)");
+        Run("CREATE TABLE IF NOT EXISTS usage(at INTEGER NOT NULL, agent TEXT NOT NULL, data TEXT NOT NULL)");
+        Run("CREATE INDEX IF NOT EXISTS usage_agent_at ON usage(agent, at)");
     }
     public List<string> Run(string sql, params string[] args){
         var result=new List<string>(); IntPtr stmt;

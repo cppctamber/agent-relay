@@ -149,6 +149,7 @@ namespace AgentRelay {
             if(args.Length==0||args[0]=="help"){
                 Console.WriteLine("Relay mcp | status | agents | roles | free | recovery | usage | get /usage/agents | goals | skills | events | watch | locks | ping | stop");
                 Console.WriteLine("Relay role set <role> <agent>[,<agent>] | role clear <role>   (coordinator token and RELAY_COORDINATOR)");
+                Console.WriteLine("Relay usage --agent name [--since hours] | candidates");
                 Console.WriteLine("Relay inbox [--unread] [--since hours] [--all] | send ... [--expires hours] [--supersedes id] | supersede --id id");
                 Console.WriteLine("Relay set --state free --context-loaded \"skill-a,area:x\"   |   send --to role:<name> --subject s --body b");
                 Console.WriteLine("Relay set --as codex-name --now task --touch scope --next task --plan scope --checkpoint note");

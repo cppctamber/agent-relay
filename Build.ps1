@@ -9,7 +9,7 @@ try {
   foreach($target in 'exe','winexe'){
     $out=if($target -eq 'exe'){'Relay'}else{'RelayHost'}
     $mode=if($target -eq 'exe'){'CLI'}else{'HOST'}
-    & $cs /nologo /codepage:65001 /warn:4 /platform:x64 /optimize+ "/target:$target" "/define:$mode" "/out:$outputDir\$out.exe" /r:System.Web.Extensions.dll /r:System.Core.dll "/r:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationClient.dll" "/r:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationTypes.dll" "/r:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll" Meter.cs Storage.cs Recovery.cs Work.cs Queue.cs Relay.cs Program.cs Mcp.cs Tests.cs
+    & $cs /nologo /codepage:65001 /warn:4 /platform:x64 /optimize+ "/target:$target" "/define:$mode" "/out:$outputDir\$out.exe" /r:System.Web.Extensions.dll /r:System.Core.dll "/r:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationClient.dll" "/r:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationTypes.dll" "/r:$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll" Meter.cs Storage.cs Recovery.cs Work.cs Queue.cs Relay.cs History.cs Program.cs Mcp.cs Tests.cs
     if($LASTEXITCODE){throw "Build failed for $out"}
   }
   Copy-Item -LiteralPath 'Usage.html','SignIn.ps1','board-view.js','activity.mjs','Initialize.ps1','../README.md','../API.md' -Destination $outputDir

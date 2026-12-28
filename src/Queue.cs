@@ -76,12 +76,12 @@ namespace AgentRelay {
                 continue;
             }
             if(!ours){
-                x.Phase="blocked";Event("lock.marker-changed",x.Agent,x.Id);continue;
+                x.Phase="blocked";Tally(x.Agent).Blocked++;Event("lock.marker-changed",x.Agent,x.Id);continue;
             }
             if(now>=x.Expires||!Permitted(x)){
                 // A lease is permission, not proof a GPU process has actually gone. Only a bound worker that has exited proves it.
                 if(x.Worker>0&&!WorkerAlive(x))Finish(x,"worker-exited");
-                else if(WorkerAlive(x)||x.Resource=="gpu"){x.Phase="blocked";Event("lock.verify-stop",x.Agent,x.Id);}
+                else if(WorkerAlive(x)||x.Resource=="gpu"){x.Phase="blocked";Tally(x.Agent).Blocked++;Event("lock.verify-stop",x.Agent,x.Id);}
                 else Finish(x,"expired");
             }else if(!x.Warned&&x.Deadline-now<=10000){
                 x.Warned=true;Event("lock.warning",x.Agent,x.Id);

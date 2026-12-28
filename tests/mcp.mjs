@@ -63,7 +63,7 @@ try{
   config.Roles={review:['claude-beta']}
   writeFileSync(join(dir,'settings.json'),JSON.stringify(config))
   const reader=await client()
-  assert.equal(reader.list.length,10)
+  assert.equal(reader.list.length,11)
   assert.equal((await reader.call('set',{now:'unexpected'})).error.code,-32602)
   assert.equal((await reader.call('stop')).error.code,-32602)
   started=true
@@ -122,6 +122,8 @@ try{
   assert.equal((await reader.data('roles')).find(r=>r.role==='review').holders[0].name,'claude-beta')
   await b.data('set',{now:'-',state:'free','context-loaded':'tests'})
   assert.equal((await reader.data('free'))[0].loaded,'tests')
+  assert.deepEqual((await reader.data('usage',{agent:'codex-alpha'})).samples,[])
+  assert(Array.isArray(await reader.data('candidates')))
   await b.data('read',{id:m.Id})
   await b.data('reply',{id:m.Id,body:'ack','request-id':'reply1'})
   assert((await a.data('inbox')).mail.some(x=>x.Thread===m.Thread))
