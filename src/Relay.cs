@@ -14,11 +14,14 @@ namespace AgentRelay {
     Settings settings;
     long now,lastBoard,lastScan;
     bool changed;
-    string restart;
+    string restart,fault;
     List<Boot> history;
     string AdminFile{get{return Path.Combine(folder,"operator.key");}}
     string CoordinatorFile{get{return Path.Combine(folder,"coordinator.key");}}
     public static long Time(){return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();}
+    public static void Log(string dir,string text){
+        try{File.AppendAllText(Path.Combine(dir,"relay.log"),DateTime.UtcNow.ToString("o")+" "+text+Environment.NewLine);}catch{}
+    }
     public Relay(string dir,Settings config,List<Boot> boots,long time){
         root=dir; folder=Path.Combine(dir,"state"); settings=config;history=boots;now=time;
         db=new Store(folder);
@@ -82,7 +85,15 @@ namespace AgentRelay {
             lastBoard=now;changed=false;
         }catch(IOException){ }catch(UnauthorizedAccessException){ }
     }
+    // A failed tick is logged once per distinct fault and never stops the host.
     public void Tick(long time){
+        try{Step(time);fault=null;}
+        catch(Exception e){
+            if(e.Message!=fault)Log(folder,"Tick failed "+e);
+            fault=e.Message;
+        }
+    }
+    void Step(long time){
         now=time;
         if(s.Tickets.Count!=0){
             db.Run("BEGIN IMMEDIATE");

@@ -22,9 +22,7 @@ namespace AgentRelay {
             return "AgentRelay.v1."+sid.Value+"."+tag;
         }
     }
-    static void Log(string text){
-        try{File.AppendAllText(Path.Combine(folder,"relay.log"),DateTime.UtcNow.ToString("o")+" "+text+Environment.NewLine);}catch{}
-    }
+    static void Log(string text){Relay.Log(folder,text);}
     static string ReadLine(PipeStream pipe,int timeout,int maximum){
         var b=new byte[8192];var timer=Stopwatch.StartNew();
         using(var output=new MemoryStream()){

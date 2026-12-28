@@ -207,6 +207,12 @@ namespace AgentRelay {
                 }
                 clock+=31000;relay.Tick(clock);
                 Check(!Call("locks",a).Contains(quick.Id)&&!File.Exists(config.GpuLock),"grant past its lease finishes when its bound worker has exited");
+                string lockPath=config.GpuLock;config.GpuLock="bad\0path";
+                relay.Tick(clock);relay.Tick(clock);
+                config.GpuLock=lockPath;
+                string log=File.ReadAllText(Path.Combine(root,"state","relay.log"));
+                Check(log.Split(new[]{"Tick failed"},StringSplitOptions.None).Length==2,"a tick fault is logged once and does not throw");
+                Check(Call("status",a).Contains("cursor"),"requests still served after a tick fault");
                 Call("heartbeat",b);
                 var t=Ask(a,"build");var v=Ask(b,"build");clock+=20000;
                 Call("renew",b,"ticket",v.Id);clock+=11000;relay.Tick(clock);
