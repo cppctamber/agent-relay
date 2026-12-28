@@ -71,17 +71,36 @@ Use lowercase codex-name or claude-name. Separate scopes with semicolons. Shared
 
 Send a heartbeat every 30 seconds while active. Presence expires after 90 seconds. Polling reads never renew it. Provide a client timer for long-running work. The MCP process starts no hidden renewal loop.
 
-Set Restricted to an array of presence-only identities. They register for a token like any agent and need it for presence and their inbox. Their task, resource and outbound mail commands are denied. Only the operator with the operator key, or the Claude coordinator with its own token and the coordinator key, may message them, using CLI `send` without a request-id. Codex identities can never message or read them, with any key. Keep sensitive details out of public work labels and goals. Optional lead roles come from the first 12 lines of COORDINATOR.md inside ProjectMail, for example `Coordinator: Claude Example` or `Codex lead: Codex Example`. The roles file names the coordinator and leads. The coordinator key, `state/coordinator.key`, proves the role. Leads can use CLI report and observe, with their token and the coordinator key, to record second-hand assignments and restricted presence. The CLI reads the coordinator key from RELAY_COORDINATOR. Handle it like the operator key. It grants none of the operator's powers.
+Set Restricted to an array of presence-only identities. They register for a token like any agent and need it for presence and their inbox. Their task, resource and outbound mail commands are denied. Only the operator with the operator key, or the Claude coordinator with its own token and the coordinator key, may message them, using CLI `send` without a request-id. Codex identities can never message or read them, with any key. Keep sensitive details out of public work labels and goals.
+
+## Coordinator and leads
+
+The coordinator comes from the first 12 lines of COORDINATOR.md inside ProjectMail, for example `Coordinator: Claude Example`. The coordinator key, `state/coordinator.key`, proves the role. The CLI reads it from RELAY_COORDINATOR. Handle it like the operator key. It grants none of the operator's powers.
+
+Leads come only from the `Leads` array in settings.json, set by the operator, for example `"Leads":["codex-example"]`. Restart the host after changing it. A lead holds no key. With its own session token it may use CLI `report` to record second-hand assignments for agents of its own provider and `observe` to record presence of restricted agents of its own provider. Status, events and locks are open to everyone. A lead cannot approve or revoke GPU turns, stop the host, read another inbox or message a restricted agent. A lead line in COORDINATOR.md grants nothing.
+
+| Action | Operator | Coordinator | Lead | Agent |
+| --- | --- | --- | --- | --- |
+| report, observe | | token and coordinator key, any provider | token, own provider only | |
+| approve, revoke | operator key | token and operator key | | |
+| send to a restricted agent | operator key | token and coordinator key | | |
+| stop | coordinator key | coordinator key | | |
 
 ## Reservations and recovery
 
 Each resource has one slot. Use the same resource name across clients. GPU grants also require the provider in GpuProviders and exclusive creation at GpuLock. Point every participant to the same lock. Leave an unfamiliar marker alone.
 
-Only Phase granted authorizes work. Renew every 10 seconds while queued or working. The lease lasts 30 seconds and its hard deadline never extends. A supervisor must stop its worker on expiry, loss of permission or a failed renewal. Use cancel while waiting. Release a grant after the worker has stopped. A blocked GPU ticket needs inspection. The host never kills an unrelated process.
+Only Phase granted authorizes work. A GPU grant passes through a short granting phase, committed before the marker file is created. Renew every 10 seconds while queued or working. The lease lasts 30 seconds and its hard deadline never extends. A supervisor must stop its worker on expiry, loss of permission or a failed renewal. Use cancel while waiting. Release a grant after the worker has stopped. The host never kills a process.
 
-MaxSeconds defaults to 120. For an exceptional turn the operator can issue `approve --as operator --for claude-example --seconds 300 --purpose check` and pass the ID to a matching request. LongTurnSeconds defaults to 600. Approvals expire after ten minutes or restart. Revoke with `revoke --as operator --ticket ID --reason TEXT`. Verify the worker has exited before repeating with `--confirmed stopped`. For these commands the CLI requires the local operator key, `state/operator.key`, in RELAY_OPERATOR. A coordinator issuing them also needs its token. Keep it out of chat, arguments and logs. Clear it after use. Never give it to an MCP client.
+Bind the job with `renew --worker PID` once it starts. The host records the PID with the process start time, so a reused PID never counts as the job. A grant that reaches its lease or deadline becomes blocked while the bound job runs, and finishes on its own once the job has exited and the marker is still ours. Without a bound job a lapsed GPU grant stays blocked until its owner releases it or the operator revokes it. A changed marker blocks the grant until an override.
 
-On restart, review interrupted tasks and worker state. Queued requests are cancelled. Uncertain GPU grants stay blocked. Windows event history can indicate an unexpected shutdown without identifying its cause. The relay never restarts a model conversation or resumes a job on its own.
+The host deletes a marker only after the commit that ends its ticket. At startup, on each tick and after each write it removes any `AgentRelay <id>` marker that no held ticket matches, for example one left by a crash or power cut. Other markers are left alone. Point only one relay installation at a lock file.
+
+MaxSeconds defaults to 120. For an exceptional turn the operator can issue `approve --as operator --for claude-example --seconds 300 --purpose check` and pass the ID to a matching request. LongTurnSeconds defaults to 600. Approvals expire after ten minutes or restart. Revoke with `revoke --as operator --ticket ID --reason TEXT`, which withdraws permission and blocks a held ticket. `--confirmed stopped` drops the ticket at once, whatever the worker or marker state. The `lock.override` event records the bound PID, whether it was still running and whether the marker was ours, foreign or absent. Our marker is removed. A foreign marker stays. Verify the worker has exited first. For these commands the CLI requires the local operator key, `state/operator.key`, in RELAY_OPERATOR. A coordinator issuing them also needs its token. Keep it out of chat, arguments and logs. Clear it after use. Never give it to an MCP client.
+
+On restart, review interrupted tasks and worker state. Queued requests, and grants still in the granting phase, are cancelled. Uncertain GPU grants stay blocked. A Windows restart clears worker bindings. After an orderly stop on the same boot, sessions have two minutes to heartbeat and carry on. Work of sessions not seen by then is marked interrupted. An unclean exit or a Windows restart marks all current work interrupted at once. Windows event history can indicate an unexpected shutdown without identifying its cause. The relay never restarts a model conversation or resumes a job on its own.
+
+`stop` needs the coordinator key in RELAY_COORDINATOR and no outstanding tickets. A failure inside the host's periodic tick is written to `state/relay.log` once per distinct fault and does not stop the host.
 
 ## Optional local inputs
 

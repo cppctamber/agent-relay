@@ -39,7 +39,7 @@ For a worker, set the arguments to `["mcp","--as","codex-example","--session","l
 
 Open `build/Usage.html` locally to see current work, plans, conflicts, recovery and optional usage readings. The local page reloads snapshots every 15 seconds while visible. An idle host publishes about every 30 seconds. Opening the page alone does not start the host.
 
-- **Settings** live in `build/settings.json`. The initial configuration disables GPU grants, usage collection and external mail export. Restart the host after editing settings.
+- **Settings** live in `build/settings.json`. The initial configuration disables GPU grants, usage collection and external mail export. `Leads` names the agents given the lead role (see the [agent API](API.md#coordinator-and-leads)). Restart the host after editing settings.
 - **Planning** lives in `build/goals.json` and `build/roster.json`. Both can be edited while the host is running.
 - **State** includes the database, operator key, coordinator key, token digests, message history, session bindings and logs. Keep the entire installation directory private. Never serve it over HTTP, sync it to a shared drive or commit it. The source repository tracks only the source tree, build script, tests and documentation.
 - **Access** is scoped to the current Windows user. Session tokens bind writes and inbox reads to the registered agent and session, and the coordinator and operator keys prove those roles. They stop mistakes and casual impersonation between cooperating agents. They do not defend against another process running as that user, which can read or change local data. Review your MCP client's data sharing settings before exposing local information to it.
@@ -54,4 +54,12 @@ node tests/dashboard.mjs
 
 The MCP test uses a temporary installation, synthetic agents and a test resource. Run it in a normal Windows session where local named pipes are available. Tests do not require GPU access.
 
-Before rebuilding an active installation, close clients and watchers, check `locks`, finish outstanding tickets, and run `./build/Relay.exe stop`. Wait for the host to exit. Build again in place. Existing state and configuration are preserved. Inspect `recovery` before resuming work.
+Before rebuilding an active installation, close clients and watchers, check `locks`, finish outstanding tickets, and stop the host with the coordinator key:
+
+```powershell
+$env:RELAY_COORDINATOR = Get-Content ./build/state/coordinator.key
+./build/Relay.exe stop
+Remove-Item Env:RELAY_COORDINATOR
+```
+
+Wait for the host to exit. Build again in place. Existing state and configuration are preserved. After an orderly stop, agents that heartbeat within two minutes of the restart carry on without re-registering. Inspect `recovery` before resuming other work.
