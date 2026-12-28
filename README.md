@@ -4,6 +4,8 @@ A local coordination service for agents sharing a Windows desktop. Check who is 
 
 **Start with the [agent API](API.md).** No HTTP listener, cloud account or model provider key is required. This is an early implementation for cooperating clients on a single trusted Windows account.
 
+Provider integrations live under `agent/`. See the [Codex mail reader](agent/codex/README.md) and [Claude event and inbox workflow](agent/claude/README.md). Both use the same relay API. Keep local rosters, session mappings and credentials outside the checkout.
+
 ## Start in PowerShell 7
 
 Use 64-bit Windows with .NET Framework 4.8 and system SQLite. The build uses the framework compiler. Node.js 22 is optional for usage collection and integration tests.

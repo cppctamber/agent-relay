@@ -13,4 +13,10 @@ try {
     if($LASTEXITCODE){throw "Build failed for $out"}
   }
   Copy-Item -LiteralPath 'Usage.html','SignIn.ps1','board-view.js','activity.mjs','Initialize.ps1','../README.md','../API.md' -Destination $outputDir
+  foreach($provider in 'codex','claude'){
+    $dest=Join-Path $outputDir "agent/$provider"
+    New-Item -ItemType Directory -Path $dest -Force | Out-Null
+    Copy-Item -LiteralPath "../agent/$provider/README.md" -Destination $dest
+  }
+  Copy-Item -LiteralPath '../agent/codex/CodexDispatch.ps1' -Destination (Join-Path $outputDir 'agent/codex')
 }finally{ Pop-Location }

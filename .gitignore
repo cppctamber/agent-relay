@@ -16,3 +16,9 @@
 !/skills/
 !/skills/*/
 !/skills/*/SKILL.md
+!/agent/
+!/agent/codex/
+!/agent/codex/CodexDispatch.ps1
+!/agent/codex/README.md
+!/agent/claude/
+!/agent/claude/README.md
