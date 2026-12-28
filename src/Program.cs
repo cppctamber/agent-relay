@@ -76,7 +76,7 @@ namespace AgentRelay {
         catch(IOException){return;}
         using(ownership){
             var config=Json.Read<Settings>(File.ReadAllText(Path.Combine(root,"settings.json")));
-            if(config==null||config.Restricted==null||String.IsNullOrWhiteSpace(config.OperatorName)||config.OperatorName.Contains("-")||config.RefreshMinutes<0||String.IsNullOrWhiteSpace(config.ProjectMail)||String.IsNullOrWhiteSpace(config.GpuLock)||config.GpuProviders==null||config.Leads==null||config.MaxSeconds<=0||config.MaxSeconds>3600||config.LongTurnSeconds<config.MaxSeconds||config.LongTurnSeconds>3600)
+            if(config==null||config.Restricted==null||String.IsNullOrWhiteSpace(config.OperatorName)||config.OperatorName.Contains("-")||config.RefreshMinutes<0||String.IsNullOrWhiteSpace(config.ProjectMail)||String.IsNullOrWhiteSpace(config.GpuLock)||config.GpuProviders==null||config.Leads==null||config.Roles==null||config.MaxSeconds<=0||config.MaxSeconds>3600||config.LongTurnSeconds<config.MaxSeconds||config.LongTurnSeconds>3600)
                 throw new InvalidDataException("Check settings.json");
             using(var relay=new Relay(root,config,Recovery.Scan(),Relay.Time())){
                 Log("Ready "+channel);bool run=true;
@@ -125,7 +125,9 @@ namespace AgentRelay {
         var cmd=args[0].ToLowerInvariant();
         if(cmd=="get"&&args.Length>1){cmd=args[1].TrimStart('/');i=2;}
         var p=new Dictionary<string,string>{{"cmd",cmd}};
-        if(i<args.Length&&!args[i].StartsWith("--"))p["resource"]=args[i++];
+        // role set <role> <agents> and role clear <role> take positional words.
+        if(cmd=="role"){foreach(string field in new[]{"action","role","agents"})if(i<args.Length&&!args[i].StartsWith("--"))p[field]=args[i++];}
+        else if(i<args.Length&&!args[i].StartsWith("--"))p["resource"]=args[i++];
         while(i<args.Length){
             string k=args[i++];if(!k.StartsWith("--")||i>=args.Length)throw new ArgumentException("Expected --key value");
             p.Add(k.Substring(2),args[i++]);
@@ -133,7 +135,7 @@ namespace AgentRelay {
         if(!p.ContainsKey("as")&&Environment.GetEnvironmentVariable("RELAY_AGENT")!=null)p["as"]=Environment.GetEnvironmentVariable("RELAY_AGENT");
         if(cmd!="mcp"&&!p.ContainsKey("token")&&Environment.GetEnvironmentVariable("RELAY_TOKEN")!=null)p["token"]=Environment.GetEnvironmentVariable("RELAY_TOKEN");
         if(cmd=="revoke"||cmd=="approve"||cmd=="send")p["authorization"]=Environment.GetEnvironmentVariable("RELAY_OPERATOR")??"";
-        if(cmd=="send"||cmd=="report"||cmd=="observe"||cmd=="stop")p["coordinator"]=Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"";
+        if(cmd=="send"||cmd=="report"||cmd=="observe"||cmd=="stop"||cmd=="role")p["coordinator"]=Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"";
         return p;
     }
     public static int Main(string[] args){
@@ -144,7 +146,9 @@ namespace AgentRelay {
 #else
             Console.OutputEncoding=wire;
             if(args.Length==0||args[0]=="help"){
-                Console.WriteLine("Relay mcp | status | agents | recovery | usage | get /usage/agents | goals | skills | events | watch | locks | ping | stop");
+                Console.WriteLine("Relay mcp | status | agents | roles | free | recovery | usage | get /usage/agents | goals | skills | events | watch | locks | ping | stop");
+                Console.WriteLine("Relay role set <role> <agent>[,<agent>] | role clear <role>   (coordinator token and RELAY_COORDINATOR)");
+                Console.WriteLine("Relay set --state free --context-loaded \"skill-a,area:x\"   |   send --to role:<name> --subject s --body b");
                 Console.WriteLine("Relay set --as codex-name --now task --touch scope --next task --plan scope --checkpoint note");
                 Console.WriteLine("Relay register | heartbeat | done | leave | inbox | send | read | reply | request | renew | cancel | release --as provider-name [--session id]");
                 Console.WriteLine("register --session id prints a session token once. Later calls need --as and the token, from --token or RELAY_TOKEN. The token implies its session.");

@@ -75,7 +75,8 @@ namespace AgentRelay {
             Check(Recovery.Classify(new List<Mark>{new Mark(clock,12)})[0].Kind=="unknown","absence is not evidence");
             const string restricted="claude-example-guest",codexGuest="codex-example-guest";
             const string a="claude-test1",b="claude-test2",c="codex-test";
-            var config=new Settings{GpuProviders=new[]{"claude"},Restricted=new[]{restricted,codexGuest},Leads=new[]{c},GpuLock=Path.Combine(root,"dummy.lock"),ProjectMail=root};
+            var config=new Settings{GpuProviders=new[]{"claude"},Restricted=new[]{restricted,codexGuest},Leads=new[]{c},GpuLock=Path.Combine(root,"dummy.lock"),ProjectMail=root,
+                Roles=new Dictionary<string,string[]>{{"docs",new string[0]},{"builds",new[]{b}}}};
             // The lead line in the roles file grants nothing. Leads come from settings.
             File.WriteAllText(Path.Combine(root,"COORDINATOR.md"),"Coordinator: **Claude Test1**\nCodex lead: **Codex Other**");
             string id;
@@ -238,6 +239,53 @@ namespace AgentRelay {
                 id=Json.Read<Message>(msg).Id;
                 Check(Directory.GetFiles(Path.Combine(root,"state","mail",b)).Length==1,"one mail export");
                 Denied(()=>Call("read",c,"id",id),"wrong recipient");
+                Denied(()=>Call("role",b,"action","set","role","review","agents",a+","+b,"coordinator",lead),"only the coordinator changes roles");
+                Denied(()=>Call("role",c,"action","set","role","review","agents",b),"a lead cannot change roles");
+                Denied(()=>Call("role",a,"action","set","role","review","agents",b),"role changes need the coordinator key");
+                Denied(()=>Call("role",a,"action","set","role","review","agents",b+","+restricted,"coordinator",lead),"a restricted agent cannot hold a role");
+                Denied(()=>Call("role",a,"action","set","role","lead","agents",b,"coordinator",lead),"reserved roles cannot be assigned");
+                Denied(()=>Call("role",a,"action","set","role","Bad Role","agents",b,"coordinator",lead),"role names are checked");
+                Call("set",b,"now","Tape work","checkpoint","tape half done");
+                Check(Json.Read<Agent>(Call("set",b,"state","free","context-loaded","relay-skill,area:queue")).State=="free","an agent marks itself free");
+                clock+=5000;
+                var pool=Json.Read<Dictionary<string,object>[]>(Call("free",a));
+                Check(pool.Length==1&&(string)pool[0]["name"]==b&&(string)pool[0]["provider"]=="claude"&&Convert.ToInt64(pool[0]["freeFor"])==5000,"free lists provider and time free");
+                Check((string)pool[0]["was"]=="Tape work"&&(string)pool[0]["checkpoint"]=="tape half done"&&(string)pool[0]["loaded"]=="relay-skill,area:queue","free lists the last work, its checkpoint and the loaded context");
+                Check(!Call("free",a).Contains(restricted),"a restricted agent is never listed as free");
+                string roleMark=Cursor();
+                Call("role",a,"action","set","role","review","agents",a+","+b+","+c+","+b,"coordinator",lead);
+                Check(Call("events",a,"after",roleMark).Contains("role.changed"),"a role change emits an event");
+                Check(Call("free",a).Contains("\"name\":\"claude-test2\""),"assigning a role keeps an agent free");
+                Call("set",b,"next","Later");
+                Check(Call("free",a).Contains("\"name\":\"claude-test2\""),"planning without --now keeps an agent free");
+                string roles=Call("roles",b);
+                Check(roles.Contains("\"role\":\"review\",\"source\":\"coordinator\"")&&roles.Contains("\"role\":\"builds\",\"source\":\"settings\"")&&roles.Contains("\"role\":\"lead\",\"source\":\"keyed\""),"roles lists settings, coordinator and reserved roles");
+                var fan=Json.Read<Dictionary<string,object>>(Call("send",a,"to","role:review","subject","Review","body","please review","request-id","r1"));
+                var copies=((System.Collections.IEnumerable)fan["Messages"]).Cast<Dictionary<string,object>>().ToArray();
+                Check(copies.Length==2&&(string)copies[0]["To"]==b&&(string)copies[1]["To"]==c,"one copy per holder, deduplicated, without the sender");
+                Check(Call("inbox",b).Contains("please review")&&Call("inbox",c).Contains("\"Target\":\"role:review\""),"each holder receives the copy marked with its target");
+                var answer=Json.Read<Message>(Call("reply",b,"id",(string)copies[0]["Id"],"body","done","request-id","r2"));
+                Check(answer.To==a&&answer.Thread==(string)fan["Thread"]&&answer.Target==null,"a reply to a role copy goes to the sender only, in the same thread");
+                Denied(()=>Call("send",a,"to","role:docs","subject","x","body","y"),"an empty role is refused");
+                Denied(()=>Call("send",a,"to","role:nobody","subject","x","body","y"),"an unknown role is refused");
+                Denied(()=>Call("send",b,"to","role:builds","subject","x","body","y"),"a role held only by the sender is refused");
+                Check(Call("send",a,"to","role:free","subject","Job","body","free job").Contains("\"To\":\"claude-test2\""),"role:free reaches free agents");
+                Denied(()=>Call("send",b,"to","all","subject","x","body","y","coordinator",lead),"an ordinary agent cannot send to all");
+                Denied(()=>Call("send",a,"to","all","subject","x","body","y"),"all needs the coordinator key");
+                Denied(()=>Call("send",c,"to","all","subject","x","body","y"),"a lead cannot send to all");
+                Denied(()=>Call("send",c,"to","provider:claude","subject","x","body","y"),"a lead broadcasts only to its own provider");
+                string everyone=Call("send",a,"to","all","subject","Relay updated","body","read the skill","coordinator",lead);
+                Check(everyone.Contains("\"To\":\""+b+"\"")&&everyone.Contains("\"To\":\""+c+"\"")&&everyone.Contains("\"To\":\"codex-other\"")&&!everyone.Contains("\"To\":\""+a+"\"")&&!everyone.Contains("\"To\":\"codex-new\"")&&!everyone.Contains("guest"),"all reaches registered agents except the sender, never restricted ones");
+                string codexOnly=Call("send",c,"to","provider:codex","subject","Codex note","body","note");
+                Check(codexOnly.Contains("\"To\":\"codex-other\"")&&!codexOnly.Contains("\"To\":\"claude-"),"a lead broadcasts to its own provider");
+                var combined=Json.Read<Dictionary<string,object>>(Call("send",a,"to","provider:codex,role:review","subject","Combined","body","x","coordinator",lead));
+                Check(((System.Collections.IEnumerable)combined["Messages"]).Cast<object>().Count()==3&&(string)combined["Target"]=="provider:codex,role:review","combined targets are deduplicated");
+                var listedAgents=((System.Collections.IEnumerable)Json.Read<Dictionary<string,object>>(Call("status",a))["agents"]).Cast<Dictionary<string,object>>();
+                var heldByB=((System.Collections.IEnumerable)listedAgents.First(x=>(string)x["Name"]==b)["Roles"]).Cast<string>().ToArray();
+                Check(heldByB.Contains("review")&&heldByB.Contains("builds"),"status shows each agent's roles");
+                string page=File.ReadAllText(Path.Combine(root,"board.js"));
+                Check(page.Contains("\"roleHolders\"")&&page.Contains("\"role\":\"review\"")&&page.Contains("\"free\":[{\"name\":\"claude-test2\""),"the board carries roles and free agents");
+                Check(Json.Read<Agent>(Call("set",b,"now","Back to work")).FreeSince==0&&!Call("free",a).Contains("claude-test2"),"set --now gives work and ends free");
                 Call("done",c);
                 const string drifter="claude-drifter";
                 Call("set",drifter,"now","Idle soon");
@@ -265,6 +313,10 @@ namespace AgentRelay {
                 Check(Json.Read<Message>(Call("reply",b,"id",id,"body","reply")).Thread==id,"reply");
                 Check(Call("events",a).Contains("mail.read"),"cursor replay");
                 Check(!Call("events",a,"after","999999").Contains("mail.read"),"cursor lower bound");
+                Check(Call("roles",a).Contains("\"role\":\"review\",\"source\":\"coordinator\""),"role assignments persist across a restart");
+                Denied(()=>Call("role",a,"action","clear","role","builds","coordinator",File.ReadAllText(coordinatorKey)),"clear needs a coordinator assignment");
+                Call("role",a,"action","clear","role","review","coordinator",File.ReadAllText(coordinatorKey));
+                Check(!Call("roles",a).Contains("\"role\":\"review\""),"clearing returns a role to its settings entry");
                 Check(Json.Read<Agent>(Call("heartbeat",b)).Name==b,"heartbeat resumes within the grace after an orderly restart");
                 clock+=121000;relay.Tick(clock);
                 Denied(()=>Call("heartbeat",a),"work not resumed within the grace is interrupted");
@@ -279,6 +331,8 @@ namespace AgentRelay {
                 Raw("revoke","operator","ticket",kept.Id,"reason","test","confirmed","stopped","authorization",File.ReadAllText(fakeKey));
                 Check(!File.Exists(config.GpuLock),"override after a restart removes our marker");
             }
+            Denied(()=>new Relay(root,new Settings{Restricted=new[]{restricted},Roles=new Dictionary<string,string[]>{{"docs",new[]{restricted}}},GpuLock=config.GpuLock,ProjectMail=root},history,clock),"settings cannot give a restricted agent a role");
+            Denied(()=>new Relay(root,new Settings{Roles=new Dictionary<string,string[]>{{"free",new[]{b}}},GpuLock=config.GpuLock,ProjectMail=root},history,clock),"settings cannot define a reserved role");
             Console.WriteLine(total+" scratch checks passed");
         }finally{
             if(Path.GetDirectoryName(root).TrimEnd('\\')==Path.GetTempPath().TrimEnd('\\')&&Path.GetFileName(root).StartsWith("relay-check-"))Directory.Delete(root,true);

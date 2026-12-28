@@ -22,6 +22,10 @@ namespace AgentRelay {
     public bool Interrupted {get;set;}
     public long? ContextAt {get;set;}
     public double? Context {get;set;}
+    // Skills and context loaded this session, as the agent reports them. Cleared with a new session.
+    public string Loaded {get;set;}
+    // When the agent marked itself free, or 0 while it is not free.
+    public long FreeSince {get;set;}
     public bool Live(long t){return State!="offline"&&ReportedBy==null&&!Interrupted&&t>=Seen-1000&&t-Seen<90000;}
  }
  internal sealed class Ticket {
@@ -54,8 +58,10 @@ namespace AgentRelay {
     public Dictionary<string,Agent> Agents {get;set;}
     public List<Ticket> Tickets {get;set;}
     public Dictionary<string,long> Gaps {get;set;}
+    // Role assignments made by the coordinator. Each overrides the settings entry of the same name until cleared.
+    public Dictionary<string,string[]> Roles {get;set;}
     public State(){
-        Presence=new Dictionary<string,long>();Approvals=new Dictionary<string,Ticket>();Agents=new Dictionary<string,Agent>();Tickets=new List<Ticket>();Gaps=new Dictionary<string,long>();Tokens=new Dictionary<string,Credential>();
+        Presence=new Dictionary<string,long>();Approvals=new Dictionary<string,Ticket>();Agents=new Dictionary<string,Agent>();Tickets=new List<Ticket>();Gaps=new Dictionary<string,long>();Tokens=new Dictionary<string,Credential>();Roles=new Dictionary<string,string[]>();
     }
  }
  internal sealed class Settings {
@@ -71,7 +77,9 @@ namespace AgentRelay {
     public bool ExportProjectMail {get;set;}
     // Agent names the operator grants the lead role. A lead reports and observes agents of its own provider.
     public string[] Leads {get;set;}
-    public Settings(){OperatorName="operator";Restricted=new string[0];GpuProviders=new string[0];Leads=new string[0]; MaxSeconds=120; LongTurnSeconds=600;}
+    // Role names mapped to the agents holding them, for example docs, builds or review.
+    public Dictionary<string,string[]> Roles {get;set;}
+    public Settings(){OperatorName="operator";Restricted=new string[0];GpuProviders=new string[0];Leads=new string[0];Roles=new Dictionary<string,string[]>(); MaxSeconds=120; LongTurnSeconds=600;}
  }
  internal sealed class Message {
     public string Id {get;set;}
@@ -82,6 +90,8 @@ namespace AgentRelay {
     public string Subject {get;set;}
     public string Body {get;set;}
     public long? ReadAt {get;set;}
+    // The broadcast target a copy was sent to, such as role:docs, provider:codex or all, or null for mail to one agent.
+    public string Target {get;set;}
  }
  internal sealed partial class Relay {
     static string Valid(string s){
@@ -185,23 +195,26 @@ namespace AgentRelay {
         if(cmd=="heartbeat"&&(a.Interrupted||a.State=="offline"))throw new ArgumentException("Inspect recovery and set current work before resuming");
         if(cmd=="join"&&a.Interrupted)throw new ArgumentException("Interrupted work is saved. Use set --now after review");
         if(cmd=="set"&&a.Interrupted&&!p.ContainsKey("now"))throw new ArgumentException("Confirm --now to resume an interrupted agent");
-        if(session!=a.Session){a.Context=null;a.ContextAt=null;}
+        if(session!=a.Session){a.Context=null;a.ContextAt=null;a.Loaded=null;}
         a.Session=session;
         if(cmd=="done"||cmd=="leave"){
             if(s.Tickets.Any(x=>x.Agent==name))throw new ArgumentException("Release or cancel outstanding tickets first");
             if(a.Now!="")a.Was=a.Now;
-            a.Now="";a.Touch="";a.State=cmd=="leave"?"offline":"idle";
+            a.Now="";a.Touch="";a.State=cmd=="leave"?"offline":a.State=="free"?"free":"idle";
         } else if(cmd!="heartbeat") {
-            string task=One(Arg(p,"now",a.Now));
+            // Going free ends the current task and keeps its checkpoint. A free agent stays free until set --now gives it work.
+            bool free=Arg(p,"state")=="free";
+            string task=One(Arg(p,"now",free?"":a.Now));
             if(task!=a.Now){
                 if(a.Now!="")a.Was=a.Now;
-                a.Touch="";a.Checkpoint="";
+                a.Touch="";
+                if(!free)a.Checkpoint="";
                 if(task!=""&&task==a.Next){a.Touch=a.Plan;a.Next="";a.Plan="";}
             }
             a.Now=task;
-            a.State=One(Arg(p,"state",task==""?"idle":"working"));
-            if(!new[]{"working","waiting-lock","waiting-answer","idle"}.Contains(a.State))throw new ArgumentException("State must be working, waiting-lock, waiting-answer or idle");
-            if((a.State=="idle")!=(task==""))throw new ArgumentException("Active work needs --now. Use done to finish it.");
+            a.State=One(Arg(p,"state",task!=""?"working":a.State=="free"?"free":"idle"));
+            if(!new[]{"working","waiting-lock","waiting-answer","idle","free"}.Contains(a.State))throw new ArgumentException("State must be working, waiting-lock, waiting-answer, idle or free");
+            if((a.State=="idle"||a.State=="free")!=(task==""))throw new ArgumentException("Active work needs --now, and idle or free needs none. Use done to finish work.");
             a.Touch=One(Arg(p,"touch",a.Touch));
             a.Was=One(Arg(p,"was",a.Was));
         }
@@ -211,14 +224,16 @@ namespace AgentRelay {
             a.Next=next;a.Plan=One(Arg(p,"plan",a.Plan));
             if((a.Plan!=""&&a.Next=="")||(a.Touch!=""&&a.Now==""))throw new ArgumentException("Attach scopes to a current or planned task");
             a.Checkpoint=One(Arg(p,"checkpoint",a.Checkpoint));
+            a.Loaded=One(Arg(p,"context-loaded",a.Loaded??""));
         }
+        if(a.State!="free")a.FreeSince=0;else if(a.FreeSince==0)a.FreeSince=now;
         if(p.ContainsKey("context")){
             double v;
             if(!Double.TryParse(p["context"],System.Globalization.NumberStyles.AllowDecimalPoint,System.Globalization.CultureInfo.InvariantCulture,out v)||Double.IsNaN(v)||v<0||v>100)throw new ArgumentException("Context percent must be 0 to 100");
             a.Context=v;a.ContextAt=now;
         }
         a.Seen=now;a.Interrupted=false;
-        if(cmd!="heartbeat")Event("work."+a.State,name,new {a.Now,a.Next,a.Was,a.Touch,a.Plan,a.Checkpoint});
+        if(cmd!="heartbeat")Event("work."+a.State,name,new {a.Now,a.Next,a.Was,a.Touch,a.Plan,a.Checkpoint,a.Loaded});
     }
     static IEnumerable<string> Scopes(string list){
         return (list??"").Split(';').Select(x=>x.Trim().Replace('\\','/').TrimEnd('/').ToLowerInvariant()).Where(x=>x.Length>0).Distinct();
@@ -249,10 +264,60 @@ namespace AgentRelay {
         foreach(var group in settings.Leads.GroupBy(n=>n.Split('-')[0]))roles[group.Key+" lead"]=String.Join(", ",group);
         return roles;
     }
+    // Reserved roles cannot be assigned: the coordinator and leads come from the roles file and settings, and free lists agents marked free.
+    static readonly string[] Keyed={"coordinator","lead","free"};
+    static string RoleName(string s){
+        if(!Regex.IsMatch(s,@"^[a-z0-9-]{1,40}\z"))throw new ArgumentException("Role names use a-z, 0-9 and dashes, up to 40 characters");
+        return s;
+    }
+    // Every role with its holders: settings, then the coordinator's assignments, then the keyed roles.
+    SortedDictionary<string,string[]> Holders(){
+        var map=new SortedDictionary<string,string[]>(StringComparer.Ordinal);
+        foreach(var pair in settings.Roles)map[pair.Key]=pair.Value;
+        foreach(var pair in s.Roles)map[pair.Key]=pair.Value;
+        string coordinator=Arg(Roles(),"coordinator");
+        if(coordinator!="")map["coordinator"]=new[]{coordinator};
+        if(settings.Leads.Length>0)map["lead"]=settings.Leads;
+        map["free"]=s.Agents.Values.Where(a=>Standing(a.Name)=="free").Select(a=>a.Name).ToArray();
+        return map;
+    }
+    // Live agents marked free, longest free first, with what they last did and the context they have loaded.
+    object Free(){
+        var held=Holders();
+        return s.Agents.Values.Where(a=>Standing(a.Name)=="free").OrderBy(a=>a.FreeSince).Select(a=>new{name=a.Name,provider=a.Name.Split('-')[0],since=a.FreeSince,freeFor=now-a.FreeSince,
+            was=a.Was,checkpoint=a.Checkpoint,loaded=a.Loaded,next=a.Next,context=a.Context,seen=a.Seen,
+            roles=held.Where(pair=>pair.Key!="free"&&pair.Value.Contains(a.Name)).Select(pair=>pair.Key).ToArray()}).ToArray();
+    }
+    string Standing(string name){
+        Agent a;
+        if(!s.Agents.TryGetValue(name,out a))return "unknown";
+        return a.Interrupted?"interrupted":a.ReportedBy!=null?"reported":a.Live(now)?a.State:"offline";
+    }
+    object RoleList(){
+        return Holders().Select(pair=>new{role=pair.Key,source=Keyed.Contains(pair.Key)?"keyed":s.Roles.ContainsKey(pair.Key)?"coordinator":"settings",
+            holders=pair.Value.Select(n=>{Agent a;return new{name=n,state=Standing(n),seen=s.Agents.TryGetValue(n,out a)?(long?)a.Seen:null};}).ToArray()}).ToArray();
+    }
+    // Only the coordinator assigns roles. Set replaces the holders; clear returns the role to its settings entry, if any.
+    object Role(string actor,Dictionary<string,string> p){
+        if(!Coordinator(actor,p))throw new ArgumentException("Only the coordinator, with its token and the coordinator key, may change roles");
+        string role=RoleName(Need(p,"role")),action=Need(p,"action");
+        if(Keyed.Contains(role))throw new ArgumentException("The coordinator, lead and free roles are reserved");
+        if(action=="set"){
+            var names=Need(p,"agents").Split(',').Select(n=>Valid(n.Trim())).Distinct().ToArray();
+            if(names.Any(Restricted))throw new ArgumentException("Restricted agents cannot hold roles");
+            s.Roles[role]=names;
+        }else if(action=="clear"){
+            if(!s.Roles.Remove(role))throw new ArgumentException("The coordinator has not assigned this role");
+        }else throw new ArgumentException("Use role set <role> <agents> or role clear <role>");
+        string[] held;
+        Event("role.changed",actor,new{role,action,holders=Holders().TryGetValue(role,out held)?held:new string[0]});
+        return RoleList();
+    }
     object Board(){
-        return new {at=now,started=s.Started,restart=restart,roles=Roles(),restricted=Roster(),
-          agents=s.Agents.Values.OrderBy(a=>a.Name).Select(a=>new {a.Name,a.Was,a.Now,a.Next,a.Touch,a.Plan,a.Checkpoint,a.ReportedBy,a.Seen,a.Interrupted,a.Context,a.ContextAt,
-             state=a.Interrupted?"interrupted":a.ReportedBy!=null?"reported":a.Live(now)?a.State:"offline"}).ToArray(),
+        var held=Holders();
+        return new {at=now,started=s.Started,restart=restart,roles=Roles(),roleHolders=RoleList(),free=Free(),restricted=Roster(),
+          agents=s.Agents.Values.OrderBy(a=>a.Name).Select(a=>new {a.Name,a.Was,a.Now,a.Next,a.Touch,a.Plan,a.Checkpoint,a.ReportedBy,a.Seen,a.Interrupted,a.Context,a.ContextAt,a.Loaded,a.FreeSince,
+             Roles=held.Where(pair=>pair.Value.Contains(a.Name)).Select(pair=>pair.Key).ToArray(),state=Standing(a.Name)}).ToArray(),
           conflicts=Conflicts(s.Agents.Values,now),locks=Locks(),cursor=Cursor()};
     }
  }

@@ -26,11 +26,19 @@ namespace AgentRelay {
     }
     public Relay(string dir,Settings config,List<Boot> boots,long time){
         root=dir; folder=Path.Combine(dir,"state"); settings=config;history=boots;now=time;
+        foreach(var pair in settings.Roles)
+            if(Keyed.Contains(RoleName(pair.Key))||pair.Value==null||pair.Value.Any(n=>Restricted(Valid(n))))
+                throw new ArgumentException("Check Roles in settings.json: role "+pair.Key+" needs agent names, none restricted, and cannot be a reserved role");
         db=new Store(folder);
         if(!File.Exists(AdminFile))Json.Save(AdminFile,Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N"));
         if(!File.Exists(CoordinatorFile))Json.Save(CoordinatorFile,Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N"));
         Load();
         foreach(var name in settings.Restricted)s.Agents.Remove(Valid(name));
+        // An agent made restricted since the coordinator assigned it a role gives the role up.
+        foreach(var role in s.Roles.Keys.ToArray()){
+            var kept=s.Roles[role].Where(n=>!Restricted(n)).ToArray();
+            if(kept.Length==0)s.Roles.Remove(role);else s.Roles[role]=kept;
+        }
         long boot=history.Count>0?history[0].At:0;
         bool rebooted=boot>s.Started,orderly=s.Started!=0&&!rebooted&&s.Orderly;
         restart=s.Started==0?"first launch":rebooted?"Windows restart · "+history[0].Kind:
@@ -136,7 +144,7 @@ namespace AgentRelay {
             try{
                 string d=OutFolder(m.To);Directory.CreateDirectory(d);
                 string file=Path.Combine(d,"relay-"+m.Id+"-from-"+m.From+".md");
-                string text="---\nfrom: "+m.From+"\nto: "+m.To+"\ntime: "+DateTimeOffset.FromUnixTimeMilliseconds(m.At).UtcDateTime.ToString("o")+
+                string text="---\nfrom: "+m.From+"\nto: "+m.To+(m.Target==null?"":"\ntarget: "+m.Target)+"\ntime: "+DateTimeOffset.FromUnixTimeMilliseconds(m.At).UtcDateTime.ToString("o")+
                     "\nsubject: "+m.Subject+"\nid: "+m.Id+"\nthread: "+m.Thread+"\n---\n"+m.Body+"\n";
                 if(!File.Exists(file))Json.Save(file,text);
                 if(File.ReadAllText(file)==text)db.Run("UPDATE mail SET exported=1 WHERE id=?",m.Id);
@@ -166,6 +174,7 @@ namespace AgentRelay {
             return old;
         }
         string key=Guid.NewGuid().ToString("N"),to=Arg(p,"to"),subject=One(Arg(p,"subject")),thread=key;
+        if(command=="send"&&(to=="all"||to.Contains(",")||to.Contains(":")))return Fanout(actor,p,to,subject,Arg(p,"body"));
         if(command=="reply"){
             string prior=db.Run("SELECT data FROM mail WHERE id=? AND recipient=?",Need(p,"id"),actor).FirstOrDefault();
             if(prior==null)throw new ArgumentException("Unknown parent");
@@ -173,11 +182,37 @@ namespace AgentRelay {
             to=parent.From;subject=parent.Subject;thread=parent.Thread;
         }
         if(Restricted(to)&&(!Operator(actor,p)||command!="send"||p.ContainsKey("request-id")))throw new ArgumentException("Restricted. Only the authorized Claude coordinator or the local operator may message this agent. Codex cannot contact it.");
-        string body=Arg(p,"body");
+        return Deliver(key,actor,to,subject,Arg(p,"body"),thread,null);
+    }
+    Message Deliver(string id,string from,string to,string subject,string body,string thread,string target){
         if(String.IsNullOrWhiteSpace(body)||body.Length>12000||String.IsNullOrWhiteSpace(subject))throw new ArgumentException("Supply a subject and body up to 12000 characters");
-        var m=new Message{Id=key,At=now,From=actor,To=Valid(to),Subject=subject,Body=body,Thread=thread};
-        db.Run("INSERT INTO mail(id,recipient,data) VALUES(?,?,?)",key,to,Json.Of(m));
-        if(!Restricted(to))Event("mail.sent",actor,new {m.Id,m.To,m.Thread});return m;
+        var m=new Message{Id=id,At=now,From=from,To=Valid(to),Subject=subject,Body=body,Thread=thread,Target=target};
+        db.Run("INSERT INTO mail(id,recipient,data) VALUES(?,?,?)",m.Id,to,Json.Of(m));
+        if(!Restricted(to))Event("mail.sent",from,new {m.Id,m.To,m.Thread,m.Target});return m;
+    }
+    // One copy to each recipient of a comma-separated target list: agent names, role:<name>, provider:<prefix> or all.
+    // all and provider: need the coordinator, or a lead for its own provider. Role addressing is open to every agent.
+    // Copies share one thread and record the target, so replies go to the sender. An unknown role or no recipient is refused.
+    object Fanout(string actor,Dictionary<string,string> p,string to,string subject,string body){
+        var names=new List<string>();var held=Holders();
+        foreach(string part in to.Split(',').Select(x=>x.Trim())){
+            string[] list;
+            if(part=="all"||part.StartsWith("provider:")){
+                string provider=part=="all"?null:part.Substring(9);
+                if(!Coordinator(actor,p)&&(provider==null||!Lead(actor,provider+"-")))throw new ArgumentException("Only the coordinator, or a lead for its own provider, may send to "+part);
+                names.AddRange(s.Agents.Keys.Where(n=>s.Tokens.ContainsKey(n)&&(provider==null||n.StartsWith(provider+"-"))));
+            }else if(part.StartsWith("role:")){
+                if(!held.TryGetValue(RoleName(part.Substring(5)),out list))throw new ArgumentException("Unknown role "+part.Substring(5)+". Read roles for the current list.");
+                names.AddRange(list);
+            }else{
+                if(Restricted(part))throw new ArgumentException("Restricted agents receive only direct coordinator or operator mail");
+                names.Add(Valid(part));
+            }
+        }
+        var targets=names.Where(n=>n!=actor).Distinct().ToArray();
+        if(targets.Length==0)throw new ArgumentException("No recipient for "+to+" other than the sender. Nothing was sent.");
+        string thread=Guid.NewGuid().ToString("N");
+        return new{Target=to,Thread=thread,Messages=targets.Select(n=>Deliver(Guid.NewGuid().ToString("N"),actor,n,subject,body,thread,to)).ToArray()};
     }
     object ReadData(string name){
         try{
@@ -227,6 +262,8 @@ namespace AgentRelay {
             case "usage/agents":return Json.Of(ReadData("activity.js"));
             case "skills":return Json.Of(ReadData("roster.json"));
             case "goals":return Json.Of(ReadData("goals.json"));
+            case "roles":return Json.Of(RoleList());
+            case "free":return Json.Of(Free());
             case "events":return Json.Of(Events(p));
         }
         if(cmd=="register")cmd="join";
@@ -263,6 +300,7 @@ namespace AgentRelay {
                 case "approve":case "request":case "renew":case "release":case "cancel":case "revoke":
                     result=Json.Of(Queue(cmd,actor,p));break;
                 case "send":case "reply":case "read":result=Json.Of(Post(cmd,actor,p));break;
+                case "role":result=Json.Of(Role(actor,p));break;
                 default:throw new ArgumentException("Unknown command");
             }
             if(key!="")db.Run("INSERT INTO replies(id,input,data) VALUES(?,?,?)",key,fingerprint,result);
