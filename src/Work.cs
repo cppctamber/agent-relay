@@ -97,10 +97,12 @@ namespace AgentRelay {
     // When the sender or the coordinator superseded the message, and the thread of its replacement if there is one.
     public long? SupersededAt {get;set;}
     public string SupersededBy {get;set;}
+    // Set by the relay: coordinator or operator when sent with that key, lead when the sender is a lead in settings.
+    public string Authority {get;set;}
  }
  internal sealed partial class Relay {
     static string Valid(string s){
-        if(!Regex.IsMatch(s,@"^(codex|claude)-[a-z][a-z0-9-]{0,38}$"))throw new ArgumentException("Use a provider and name such as codex-example");
+        if(!Regex.IsMatch(s,@"^(codex|claude)-[a-z][a-z0-9-]{0,38}\z"))throw new ArgumentException("Use a provider and name such as codex-example");
         return s;
     }
     static string One(string s){
@@ -162,7 +164,6 @@ namespace AgentRelay {
         var data=Json.Read<Dictionary<string,object>>(json);data["Token"]=token;return Json.Of(data);
     }
     object Presence(string cmd,string who){
-        if(cmd=="messages"||cmd=="inbox")return db.Run("SELECT data FROM mail WHERE recipient=? ORDER BY rowid DESC LIMIT 100",who).Select(m=>Json.Read<Message>(m)).ToArray();
         if(!new[]{"register","join","heartbeat","leave"}.Contains(cmd))throw new ArgumentException("Restricted. Only presence and receiving coordinator mail are available. Contact the local operator directly outside the project.");
         if(cmd!="leave")s.Presence[who]=now;
         else s.Presence[who]=-now;
@@ -200,7 +201,8 @@ namespace AgentRelay {
         if(cmd=="heartbeat"&&(a.Interrupted||a.State=="offline"))throw new ArgumentException("Inspect recovery and set current work before resuming");
         if(cmd=="join"&&a.Interrupted)throw new ArgumentException("Interrupted work is saved. Use set --now after review");
         if(cmd=="set"&&a.Interrupted&&!p.ContainsKey("now"))throw new ArgumentException("Confirm --now to resume an interrupted agent");
-        if(session!=a.Session){a.Context=null;a.ContextAt=null;a.Loaded=null;}
+        // A new session starts without the old one's context, loaded skills or free state.
+        if(session!=a.Session){a.Context=null;a.ContextAt=null;a.Loaded=null;a.FreeSince=0;if(a.State=="free")a.State="idle";}
         a.Session=session;
         if(cmd=="done"||cmd=="leave"){
             if(s.Tickets.Any(x=>x.Agent==name))throw new ArgumentException("Release or cancel outstanding tickets first");
@@ -209,6 +211,7 @@ namespace AgentRelay {
         } else if(cmd!="heartbeat") {
             // Going free ends the current task and keeps its checkpoint. A free agent stays free until set --now gives it work.
             bool free=Arg(p,"state")=="free";
+            if(free&&s.Tickets.Any(x=>x.Agent==name))throw new ArgumentException("Release or cancel outstanding tickets first");
             string task=One(Arg(p,"now",free?"":a.Now));
             if(task!=a.Now){
                 if(a.Now!="")a.Was=a.Now;
@@ -284,6 +287,8 @@ namespace AgentRelay {
         if(coordinator!="")map["coordinator"]=new[]{coordinator};
         if(settings.Leads.Length>0)map["lead"]=settings.Leads;
         map["free"]=s.Agents.Values.Where(a=>Standing(a.Name)=="free").Select(a=>a.Name).ToArray();
+        // Restricted agents hold no role, whatever the roles file or settings say.
+        foreach(var role in map.Keys.ToArray())map[role]=map[role].Where(n=>!Restricted(n)).ToArray();
         return map;
     }
     // Live agents marked free, longest free first, with what they last did and the context they have loaded.

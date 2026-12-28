@@ -76,7 +76,7 @@ namespace AgentRelay {
                 continue;
             }
             if(!ours){
-                x.Phase="blocked";Tally(x.Agent).Blocked++;Event("lock.marker-changed",x.Agent,x.Id);continue;
+                x.Phase="blocked";Event("lock.marker-changed",x.Agent,x.Id);continue;
             }
             if(now>=x.Expires||!Permitted(x)){
                 // A lease is permission, not proof a GPU process has actually gone. Only a bound worker that has exited proves it.

@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { mkdtempSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -20,8 +20,9 @@ const stopKey=()=>({RELAY_COORDINATOR:readFileSync(join(dir,'state','coordinator
 const shell=(()=>{try{execFileSync('pwsh.exe',['-NoProfile','-Command','exit'],{windowsHide:true,stdio:'ignore'});return 'pwsh.exe'}catch{return 'powershell.exe'}})()
 const clients=[]
 let started=false
-async function client(...args){
-  const proc=spawn(exe,['mcp',...args],{cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','inherit']})
+const client=(...args)=>clientWith({},...args)
+async function clientWith(extra,...args){
+  const proc=spawn(exe,['mcp',...args],{cwd:dir,env:{...env,...extra},windowsHide:true,stdio:['pipe','pipe','inherit']})
   const exit=new Promise(resolve=>proc.once('exit',resolve))
   clients.push({proc,exit})
   const lines=createInterface({input:proc.stdout})[Symbol.asyncIterator]()
@@ -127,12 +128,18 @@ try{
   await b.data('read',{id:m.Id})
   await b.data('reply',{id:m.Id,body:'ack','request-id':'reply1'})
   assert((await a.data('inbox')).mail.some(x=>x.Thread===m.Thread))
+  mkdirSync(config.ProjectMail,{recursive:true})
+  writeFileSync(join(config.ProjectMail,'COORDINATOR.md'),'Coordinator: Claude Delta')
+  const delta=await clientWith(stopKey(),'--as','claude-delta','--session','delta-1','--allow','work,mail')
+  await delta.data('send',{to:'claude-beta',subject:'keyed',body:'from the coordinator','request-id':'k1'})
+  assert.equal((await b.data('inbox')).mail[0].Authority,'coordinator')
+  assert.equal((await b.data('inbox')).mail.find(x=>x.Body==='second').Authority,null)
   await a.data('heartbeat')
   await a.data('done',{checkpoint:'ok'})
   await a.data('leave')
   assert((await reader.data('events',{after:'0'})).cursor>0)
   assert.equal((await reader.data('locks')).tickets.length,0)
-  assert.equal((await reader.data('status')).agents.length,3)
+  assert.equal((await reader.data('status')).agents.length,4)
   console.log('MCP stdio, pipe, role limits, registration, conflicts, private test mail and queue passed')
 }finally{
   for(const {proc,exit} of clients){proc.stdin.end();await exit}

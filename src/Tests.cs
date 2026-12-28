@@ -16,6 +16,8 @@ namespace AgentRelay {
         return ((System.Collections.IEnumerable)Json.Read<Dictionary<string,object>>(Call("inbox",who,args))["mail"]).Cast<Dictionary<string,object>>().ToArray();
     }
     const long Interval15=900000;
+    static bool Refused(Action a){try{a();return false;}catch(ArgumentException){return true;}}
+    static string Events(string actor,string after){return Call("events",actor,"after",after);}
     static Relay relay; static long clock;
     static readonly Dictionary<string,string> tokens=new Dictionary<string,string>(),sessions=new Dictionary<string,string>();
     // Raw sends exactly the supplied fields. Call adds the actor's session and token and keeps any token issued.
@@ -249,6 +251,8 @@ namespace AgentRelay {
                 Denied(()=>Call("role",a,"action","set","role","review","agents",b+","+restricted,"coordinator",lead),"a restricted agent cannot hold a role");
                 Denied(()=>Call("role",a,"action","set","role","lead","agents",b,"coordinator",lead),"reserved roles cannot be assigned");
                 Denied(()=>Call("role",a,"action","set","role","Bad Role","agents",b,"coordinator",lead),"role names are checked");
+                Denied(()=>Call("set",b,"state","free"),"an agent holding a ticket cannot go free");
+                Call("release",b,"ticket",v.Id);
                 Call("set",b,"now","Tape work","checkpoint","tape half done");
                 Check(Json.Read<Agent>(Call("set",b,"state","free","context-loaded","relay-skill,area:queue")).State=="free","an agent marks itself free");
                 clock+=5000;
@@ -396,7 +400,7 @@ namespace AgentRelay {
                 string cands=Call("candidates",busy);
                 Check(cands.Contains("\"name\":\"claude-busy\",\"reasons\":[\"context at or above 80% for 2"),"long high context makes a retirement candidate");
                 Check(cands.Contains("\"name\":\"claude-idle\",\"reasons\":[\"free for 2"),"long free time makes a retirement candidate");
-                Check(cands.Contains("\"name\":\"claude-flaky\",\"reasons\":[\"interrupted 0 and blocked 3 times in 24 h\"]"),"repeated blocked work makes a retirement candidate");
+                Check(cands.Contains("\"name\":\"claude-flaky\",\"reasons\":[\"blocked 3 times in 24 h\"]"),"repeated blocked work makes a retirement candidate");
                 string board2=File.ReadAllText(Path.Combine(root2,"board.js"));
                 Check(board2.Contains("\"usage\":{\"series\":{\"claude-busy\":[{")&&board2.Contains("\"candidates\":[{"),"the board carries usage series and candidates");
                 clock+=8*86400000L;
@@ -404,6 +408,92 @@ namespace AgentRelay {
                 var pruned=((System.Collections.IEnumerable)Json.Read<Dictionary<string,object>>(Call("usage",busy,"agent",busy,"since","168"))["samples"]).Cast<object>().Count();
                 Check(pruned==1,"samples older than a week are pruned");
             }
+            var parsed=Program.Parse(new[]{"send","--to","claude-y","--body","--- summary ---","--subject","--force note"});
+            Check(parsed["body"]=="--- summary ---"&&parsed["subject"]=="--force note","a value that starts with -- is kept verbatim");
+            Check(Refused(()=>Program.Parse(new[]{"set","--now"})),"a key without a value is refused");
+            var flags=Program.Parse(new[]{"inbox","--unread","--since","2","--all"});
+            Check(flags["unread"]=="true"&&flags["since"]=="2"&&flags["all"]=="true","only known switches take no value");
+            var words=Program.Parse(new[]{"role","set","docs","claude-a,claude-b","--as","claude-x"});
+            Check(words["action"]=="set"&&words["role"]=="docs"&&words["agents"]=="claude-a,claude-b"&&words["as"]=="claude-x","role takes positional words");
+            string root3=Path.Combine(root,"safety-check"),root3b=Path.Combine(root,"leads-check");
+            Directory.CreateDirectory(root3);Directory.CreateDirectory(root3b);
+            const string guest3="claude-guest3",co="claude-co",ax="claude-x",ay="claude-y",lead3="codex-lead3",other3="codex-other3";
+            Check(Refused(()=>{using(new Relay(root3b,new Settings{Restricted=new[]{guest3},Leads=new[]{guest3},GpuLock=Path.Combine(root3b,"gpu.lock"),ProjectMail=root3b},history,clock)){}}),"a restricted name in Leads is refused at startup");
+            var cfg3=new Settings{GpuProviders=new[]{"claude"},Restricted=new[]{guest3},Leads=new[]{lead3},GpuLock=Path.Combine(root3,"gpu.lock"),ProjectMail=root3};
+            string roles3=Path.Combine(root3,"COORDINATOR.md");
+            File.WriteAllText(roles3,"Coordinator: **Claude Co**");
+            using(relay=new Relay(root3,cfg3,history,clock)){
+                foreach(string n in new[]{co,ax,ay,lead3,other3})Call("set",n,"now","work "+n);
+                Call("register",guest3);
+                string ck=File.ReadAllText(Path.Combine(root3,"state","coordinator.key")),opk=File.ReadAllText(Path.Combine(root3,"state","operator.key"));
+                Check(Refused(()=>Call("heartbeat",ax,"bogus","1")),"the host refuses an unknown parameter");
+                File.WriteAllText(roles3,"Coordinator: **Claude Guest3**");
+                Check(Refused(()=>Call("send",ax,"to","role:coordinator","subject","s","body","b"))&&!Call("inbox",guest3).Contains("\"From\":\"claude-x\""),"role:coordinator never reaches a restricted agent");
+                Check(!Call("roles",ax).Contains(guest3),"restricted agents hold no reserved role");
+                File.WriteAllText(roles3,"Coordinator: **Claude Co**");
+                Check(Refused(()=>Call("send",ax,"to",ay+","+guest3,"subject","s","body","b")),"a restricted name in a comma list is refused");
+                Check(Refused(()=>Call("send",lead3,"to","provider:codex-\nfrom: forged,"+other3,"subject","s","body","b")),"a forged provider address is refused");
+                Check(Refused(()=>Call("send",lead3,"to","provider:codexx","subject","s","body","b")),"an unknown provider is refused");
+                Check((string)Json.Read<Dictionary<string,object>>(Call("send",ax,"to"," "+ay+" , "+co+" ","subject","s","body","b"))["Target"]==ay+","+co,"the stored target is normalised");
+                var publish=typeof(Relay).GetMethod("Publish",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+                var reads=typeof(Relay).GetField("usageReads",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+                publish.Invoke(relay,null);
+                int before=reads==null?-1:(int)reads.GetValue(relay);
+                publish.Invoke(relay,null);publish.Invoke(relay,null);
+                Check(reads!=null&&(int)reads.GetValue(relay)==before,"a publish between samples reads no usage samples");
+                Check(Json.Read<Message>(Call("send",co,"to",ay,"subject","k","body","keyed","coordinator",ck)).Authority=="coordinator","keyed coordinator mail is stamped");
+                Check(Json.Read<Message>(Call("send",co,"to",ay,"subject","k","body","unkeyed")).Authority==null,"coordinator mail without the key is not stamped");
+                var fromLead=Json.Read<Message>(Call("send",lead3,"to",other3,"subject","k","body","lead"));
+                Check(fromLead.Authority=="lead"&&Json.Read<Message>(Call("send",ax,"to",ay,"subject","k","body","plain")).Authority==null,"lead mail is stamped and other mail is not");
+                var keyed=Box(ay).First(m=>(string)m["Body"]=="keyed");
+                Check(File.ReadAllText(Path.Combine(root3,"state","mail",ay,"relay-"+keyed["Id"]+"-from-"+co+".md")).Contains("\nauthority: coordinator\n"),"exported mail carries the stamp");
+                var m0=Json.Read<Message>(Call("send",ax,"to",ay,"subject","first","body","oldest unread"));
+                for(int i=0;i<100;i++)Call("send",ax,"to",ay,"subject","n","body","short "+i,"expires","1");
+                clock+=2*3600000;
+                Check(Box(ay).Any(m=>(string)m["Id"]==m0.Id),"the inbox limit applies after the filters");
+                var oldG=Json.Read<Message>(Call("send",co,"to",guest3,"subject","g","body","old instruction","coordinator",ck));
+                string mark=Cursor();
+                Call("send",co,"to",guest3,"subject","g","body","new instruction","coordinator",ck,"supersedes",oldG.Id);
+                string guestBox=Call("inbox",guest3);
+                Check(guestBox.Contains("\"State\":\"unread\"")&&guestBox.Contains("new instruction")&&!guestBox.Contains("old instruction"),"a restricted inbox hides superseded mail and shows age and state");
+                Check(!Events(ax,mark).Contains(oldG.Id),"superseding restricted mail leaves no trace in public events");
+                var pair=((System.Collections.IEnumerable)Json.Read<Dictionary<string,object>>(Call("send",ax,"to",ay+","+co,"subject","p","body","pair"))["Messages"]).Cast<Dictionary<string,object>>().Select(m=>(string)m["Id"]).ToArray();
+                mark=Cursor();
+                Call("supersede",ax,"id",pair[0]);
+                string superseded=Events(ax,mark);
+                Check(superseded.Contains("\"Copies\":[")&&superseded.Contains(pair[0])&&superseded.Contains(pair[1]),"the supersede event lists every copy");
+                var opMail=Json.Read<Message>(Raw("send","operator","to",guest3,"subject","op","body","operator note","authorization",opk));
+                Check(opMail.Authority=="operator"&&!Refused(()=>Raw("supersede","operator","id",opMail.Id,"authorization",opk)),"the operator supersedes its own mail");
+                Check(Refused(()=>Raw("supersede","operator","id",opMail.Id,"authorization",opk)),"superseding twice is refused");
+                File.WriteAllText(Path.Combine(root3,"activity.js"),"window.activity={\"at\":"+clock+",\"rows\":{\"claude\":[{\"name\":\"X\",\"bins\":[]}],\"codex\":{\"bad\":1}}};");
+                Call("heartbeat",ax);
+                clock+=Interval15;relay.Tick(clock);
+                Check(((System.Collections.IEnumerable)Json.Read<Dictionary<string,object>>(Call("usage",ax,"agent",ax,"since","0.1"))["samples"]).Cast<object>().Count()==1,"a malformed collector file does not stop sampling");
+                const string z1="claude-z1",z2="claude-z2",z3="claude-z3",f1="claude-f1";
+                Call("set",z1,"now","stale reading","context","90");Call("set",z2,"now","leaves","context","90");Call("set",z3,"now","full","context","90");
+                for(int minute=0;minute<75;minute++){
+                    clock+=60000;
+                    Call("heartbeat",z1);Call("heartbeat",z2,"context","90");Call("heartbeat",z3,"context","90");relay.Tick(clock);
+                }
+                Call("leave",z2);
+                string cands=Call("candidates",ax);
+                Check(cands.Contains("\"name\":\"claude-z3\",\"reasons\":[\"context"),"fresh high context still makes a candidate");
+                Check(!cands.Contains("claude-z1"),"an old context reading is not carried forward");
+                Check(!cands.Contains("claude-z2"),"an agent that left is not a context candidate");
+                Call("set",f1,"state","free","context-loaded","docs");
+                clock+=100000;
+                var reborn=Json.Read<Agent>(Raw("register",f1,"session","s-f1-again"));
+                Check(reborn.State!="free"&&reborn.FreeSince==0,"a new session does not inherit free");
+                Check(Refused(()=>Call("send",ax,"to",ay+"\n","subject","s","body","b")),"a newline in an address is refused");
+                Check(!Refused(()=>Call("send",ax,"to",ay,"subject","after","body","after")),"mail after a refused address still sends");
+                var store=(Store)typeof(Relay).GetField("db",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance).GetValue(relay);
+                string badId=Guid.NewGuid().ToString("N");
+                store.Run("INSERT INTO mail(id,recipient,data) VALUES(?,?,?)",badId,"bad name",Json.Of(new Message{Id=badId,From=ax,To="bad name",Subject="s",Body="b",Thread=badId,At=clock}));
+                Check(!Refused(()=>Call("send",ax,"to",ay,"subject","after bad","body","after bad"))&&File.ReadAllText(Path.Combine(root3,"state","relay.log")).Contains("Mail "+badId+" cannot be exported"),"one bad mail row cannot block export");
+            }
+            for(int i=0;i<3;i++)using(relay=new Relay(root3,cfg3,history,clock)){clock+=121000;relay.Tick(clock);clock+=Interval15;relay.Tick(clock);}
+            using(relay=new Relay(root3,cfg3,history,clock))
+                Check(!Call("candidates",ax).Contains("\"name\":\"claude-co\""),"host restarts are not counted against an agent");
             Denied(()=>new Relay(root,new Settings{Restricted=new[]{restricted},Roles=new Dictionary<string,string[]>{{"docs",new[]{restricted}}},GpuLock=config.GpuLock,ProjectMail=root},history,clock),"settings cannot give a restricted agent a role");
             Denied(()=>new Relay(root,new Settings{Roles=new Dictionary<string,string[]>{{"free",new[]{b}}},GpuLock=config.GpuLock,ProjectMail=root},history,clock),"settings cannot define a reserved role");
             Console.WriteLine(total+" scratch checks passed");
