@@ -35,7 +35,20 @@
     const freeRows=(b.free||[]).map(f=>'<tr><td><b>'+safe(f.name)+'</b><small>'+safe(f.provider)+' · free '+ago2(f.since)+'</small></td>'+task(f.was,f.checkpoint)+'<td>'+(f.loaded?safe(f.loaded):'<span class="muted">—</span>')+'</td><td>'+chips(f.roles)+'</td></tr>').join('')
     const panels='<div class="roles" id="roles"><h3>Roles</h3>'+(roleRows||'<p class="note">No roles assigned.</p>')+'</div>'+
       '<div class="free" id="free"><h3>Free agents</h3>'+(freeRows?'<div class="tablewrap"><table><thead><tr><th>Agent</th><th>Last work</th><th>Loaded context</th><th>Roles</th></tr></thead><tbody>'+freeRows+'</tbody></table></div>':'<p class="note">No agent is free.</p>')+'</div>'
-    const agents=b.agents.map(a=>'<tr><td><b>'+safe(a.Name)+'</b>'+chips((a.Roles||[]).filter(x=>x!=='free'))+'<small class="'+(a.Interrupted?'warn':'')+'">'+safe(stale?'last seen':a.ReportedBy?'via '+a.ReportedBy:a.state)+' · '+time(a.Seen)+'</small></td>'+task(a.Was)+task(a.Now,a.Touch)+task(a.Next,a.Plan)+task(a.Checkpoint)+'</tr>').join('')
+    const series=info.usage?.series||{},candidates=info.usage?.candidates||[]
+    // Working share (green) and reported context (amber) per 15-minute sample over the last day.
+    const spark=list=>{
+      if(!list||list.length<2)return ''
+      const x=i=>(i*96/(list.length-1)).toFixed(1),y=v=>(20-Math.min(100,Math.max(0,v))*0.2).toFixed(1)
+      let ctx=null
+      const work=list.map((s,i)=>x(i)+','+y((s.Working||0)/9000)).join(' ')
+      const context=list.map((s,i)=>{if(typeof s.Context==='number')ctx=s.Context;return ctx===null?null:x(i)+','+y(ctx)}).filter(Boolean).join(' ')
+      return '<svg class="spark" viewBox="0 0 96 20" width="96" height="20" aria-label="Activity over the last day"><polyline points="'+work+'" class="work"/>'+(context?'<polyline points="'+context+'" class="ctx"/>':'')+'</svg>'
+    }
+    const owned=name=>(Array.isArray(info.goals)?info.goals:[]).filter(g=>g&&Array.isArray(g.owners)&&g.owners.includes(name)).map(g=>'<span class="chip aim">'+safe(g.title)+(g.state?' · '+safe(g.state):'')+'</span>').join('')
+    const retire=candidates.map(c=>'<p class="alert"><b>'+safe(c.name)+'</b> · '+(c.reasons||[]).map(safe).join(' · ')+'</p>').join('')
+    const watch='<div class="retire" id="retire"><h3>Retirement candidates</h3><p class="note">A view for the coordinator or operator. Nothing is retired automatically.</p>'+(retire||'<p class="note">No candidates.</p>')+'</div>'
+    const agents=b.agents.map(a=>'<tr><td><b>'+safe(a.Name)+'</b>'+chips((a.Roles||[]).filter(x=>x!=='free'))+owned(a.Name)+spark(series[a.Name])+'<small class="'+(a.Interrupted?'warn':'')+'">'+safe(stale?'last seen':a.ReportedBy?'via '+a.ReportedBy:a.state)+' · '+time(a.Seen)+'</small></td>'+task(a.Was)+task(a.Now,a.Touch)+task(a.Next,a.Plan)+task(a.Checkpoint)+'</tr>').join('')
     const locks=b.locks
     const gpu=locks.owner||(locks.gpuProviders.length?'No external reservation':'GPU grants disabled')
     const queue=locks.tickets.map(t=>'<p class="note">'+safe(t.Agent)+' · '+safe(t.Resource)+' · '+safe(t.Phase)+(t.position?' #'+t.position:'')+' · '+safe(t.Purpose)+'</p>').join('')
@@ -51,7 +64,7 @@
     if(presence)presence.innerHTML=(b.restricted||[]).map(a=>'<a href="#'+safe(a.name)+'">'+safe(a.name.replace(/^(claude|codex)-/,'').replace(/^./,c=>c.toUpperCase()))+' · restricted</a>').join('')
     const expanded=box.querySelector('details')?.open
     box.innerHTML='<div class="toolbar"><h2>Work by agent</h2><span class="'+(stale?'warn':'note')+'">'+(stale?'Stale snapshot':'Relay update')+' · '+time(b.at)+'</span></div>'+
-      '<p class="note">Reported by agents. Scopes below tasks identify shared files and areas. A missing update does not mean an agent is free.</p>'+alerts+pending+panels+
+      '<p class="note">Reported by agents. Scopes below tasks identify shared files and areas. A missing update does not mean an agent is free.</p>'+alerts+pending+panels+watch+
       '<div class="table"><div class="tablewrap"><table class="work"><thead><tr><th>Agent</th><th>Previous</th><th>Now</th><th>Next</th><th>Checkpoint</th></tr></thead><tbody>'+
       (restricted+agents||'<tr><td colspan="5">No agents have registered yet.</td></tr>')+'</tbody></table></div>'+
       '<div class="head"><div><span class="small">GPU · '+safe(locks.gpuProviders.join(', ')||'off')+' · '+locks.slots+' slot</span><p>'+safe(gpu)+'</p>'+queue+'</div><span class="note">Owner reported by lock file</span></div></div>'+
