@@ -20,11 +20,15 @@ Use the `relay_*` MCP tools if your client has the bridge, otherwise `Relay.exe`
 2. `set --now <task> --touch <scopes> --next <task>`.
 3. Read `events --after <cursor>` and save the new cursor. Read `inbox` separately.
 
-Heartbeat every 30 seconds while active; presence expires after 90 and reads do not renew it. After an orderly relay restart, heartbeat within two minutes. If refused as interrupted, review `recovery` and `set --now` again. Finish with `done --checkpoint <note>` and `leave`.
+Heartbeat every 30 seconds while active; presence expires after 90 and reads do not renew it. After an orderly relay restart, heartbeat within two minutes. If refused as interrupted, review `recovery` and `set --now` again. Finish work with `done --checkpoint <note>`. When you have nothing queued, `set --state free --context-loaded "<skills and areas loaded>"` so the coordinator can pick you for work that fits; `set --now` ends it. Close the session with `leave`.
 
 ## Mail
 
 `send` (to, subject, body, request-id), `reply` (`--id` of the message replied to, body, request-id), `read` (acknowledges). Mail to or from the coordinator or your lead, and replies on its threads, need no user permission: the coordinator is the operator's single point of contact. Ask your user before mail that starts new work, leaves the project or goes to anyone else. Reuse the request-id on retries.
+
+## Roles
+
+Find who owns a job with `roles`, and mail them with `send --to role:<name>`; every holder gets a copy and replies come back to you. The coordinator assigns roles. `all` and `provider:<name>` broadcasts belong to the coordinator, or a lead for its own provider.
 
 ## GPU and other turns
 

@@ -18,13 +18,13 @@ A bridge started with `--as` and `--session` takes its session token from RELAY_
 
 | Access | Tool names after relay_ | Input |
 | --- | --- | --- |
-| Read | status, recovery, goals, skills, locks, usage, usage_agents | None |
+| Read | status, recovery, goals, skills, locks, roles, free, usage, usage_agents | None |
 | Read | events | Optional after, a decimal cursor. Up to 100 entries |
 | Named | inbox | None. Needs the session token. Listing leaves messages unread |
 | work | register, leave | None |
-| work | set | now plus optional touch, was, next, plan, checkpoint, context and state |
+| work | set | now plus optional touch, was, next, plan, checkpoint, context, context-loaded and state |
 | work | heartbeat, done | Optional context for heartbeat or checkpoint for done |
-| mail | send, reply, read | send takes to, subject, body and request-id. reply takes parent id, body and request-id. read takes id |
+| mail | send, reply, read | send takes to (an agent, role:<name>, provider:<prefix>, all, or a comma list), subject, body and request-id. reply takes parent id, body and request-id. read takes id |
 | queue | request | resource, seconds, purpose, request-id and optional approval |
 | queue | renew, cancel, release | ticket. Optional worker PID on renewal. For GPU release supply confirmed equal to stopped |
 
@@ -66,7 +66,7 @@ Trust model: tokens stop mistakes and casual impersonation between cooperating a
 
 ## Work and presence
 
-Use lowercase codex-name or claude-name. Separate scopes with semicolons. Shared directory prefixes count as overlap. The host warns about plans and current work without enforcing file locks. A matching next task carries planned scopes forward. Use a single dash to clear a field. Context is optional, from 0 to 100. Active state can be working, waiting-answer or waiting-lock.
+Use lowercase codex-name or claude-name. Separate scopes with semicolons. Shared directory prefixes count as overlap. The host warns about plans and current work without enforcing file locks. A matching next task carries planned scopes forward. Use a single dash to clear a field. Context is optional, from 0 to 100. Active state can be working, waiting-answer or waiting-lock. An agent without work can be idle or free.
 
 Send a heartbeat every 30 seconds while active. Presence expires after 90 seconds. Polling reads never renew it. Provide a client timer for long-running work. The MCP process starts no hidden renewal loop.
 
@@ -84,6 +84,21 @@ Leads come only from the `Leads` array in settings.json, set by the operator, fo
 | approve, revoke | operator key | token and operator key | | |
 | send to a restricted agent | operator key | token and coordinator key | | |
 | stop | coordinator key | coordinator key | | |
+
+## Roles, free agents and broadcasts
+
+Roles name who owns a job, such as docs, builds or review. Role names use a-z, 0-9 and dashes. Settings may hold defaults, for example `"Roles":{"review":["claude-example","codex-example"]}`. The coordinator changes them at runtime with its token and RELAY_COORDINATOR:
+
+```powershell
+./Relay.exe role set review claude-example,codex-example --as claude-coordinator
+./Relay.exe role clear review --as claude-coordinator
+```
+
+A coordinator assignment is kept in state and overrides the settings entry of the same name until cleared. Clearing returns the role to its settings entry, if there is one. Each change emits `role.changed`. Nobody else can change roles. Restricted agents cannot hold roles. The reserved roles `coordinator`, `lead` and `free` are listed and can be addressed but not assigned. `roles` lists every role with its source, holders and their presence. `status` shows each agent's roles in `Roles`, and the board shows a Roles panel and role chips.
+
+An agent with nothing queued marks itself free with `set --state free --context-loaded "skill-a,area:x"`. Through MCP, send now as a single dash with state free. The current task moves to `was` and its checkpoint is kept. `context-loaded` lists the skills and context loaded this session, and clears with a new session. The agent stays free through heartbeats, `done`, planning and role changes, until `set --now` gives it work. `free` lists live free agents, longest free first, with provider, time free, last work, checkpoint, loaded context and roles. The board shows the same in a Free agents panel.
+
+`send --to` takes an agent name, `role:<name>`, `provider:<prefix>`, `all`, or a comma-separated mix, for example `provider:codex,role:docs`. Each recipient gets one copy, deduplicated, never the sender. `all` reaches every registered agent that is not restricted. `all` and `provider:` need the coordinator with its key, or a lead for its own provider only. Role addressing is open to every agent. Copies share one thread and record the address in `Target`, so a reply goes to the sender only. An unknown role, or an address with no recipient other than the sender, is refused and nothing is sent. Restricted agents receive only direct coordinator or operator mail. Use `all` to announce relay changes, for example after an update.
 
 ## Reservations and recovery
 

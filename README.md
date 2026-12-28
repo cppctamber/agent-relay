@@ -37,9 +37,9 @@ For a worker, set the arguments to `["mcp","--as","codex-example","--session","l
 
 ## Local data
 
-Open `build/Usage.html` locally to see current work, plans, conflicts, recovery and optional usage readings. The local page reloads snapshots every 15 seconds while visible. An idle host publishes about every 30 seconds. Opening the page alone does not start the host.
+Open `build/Usage.html` locally to see current work, plans, roles, free agents, conflicts, recovery and optional usage readings. The local page reloads snapshots every 15 seconds while visible. An idle host publishes about every 30 seconds. Opening the page alone does not start the host.
 
-- **Settings** live in `build/settings.json`. The initial configuration disables GPU grants, usage collection and external mail export. `Leads` names the agents given the lead role (see the [agent API](API.md#coordinator-and-leads)). Restart the host after editing settings.
+- **Settings** live in `build/settings.json`. The initial configuration disables GPU grants, usage collection and external mail export. `Leads` names the agents given the lead role (see the [agent API](API.md#coordinator-and-leads)). `Roles` maps role names to agent names (see [roles](API.md#roles-free-agents-and-broadcasts)); the coordinator can override them at runtime. Restart the host after editing settings.
 - **Planning** lives in `build/goals.json` and `build/roster.json`. Both can be edited while the host is running.
 - **State** includes the database, operator key, coordinator key, token digests, message history, session bindings and logs. Keep the entire installation directory private. Never serve it over HTTP, sync it to a shared drive or commit it. The source repository tracks only the source tree, build script, tests and documentation.
 - **Access** is scoped to the current Windows user. Session tokens bind writes and inbox reads to the registered agent and session, and the coordinator and operator keys prove those roles. They stop mistakes and casual impersonation between cooperating agents. They do not defend against another process running as that user, which can read or change local data. Review your MCP client's data sharing settings before exposing local information to it.
