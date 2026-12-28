@@ -18,7 +18,8 @@ A bridge started with `--as` and `--session` takes its session token from RELAY_
 
 | Access | Tool names after relay_ | Input |
 | --- | --- | --- |
-| Read | status, recovery, goals, skills, locks, roles, free, usage, usage_agents | None |
+| Read | status, recovery, goals, skills, locks, roles, free, candidates, usage_agents | None |
+| Read | usage | Optional agent and since (hours, default 24, up to 168). Without agent, account windows |
 | Read | events | Optional after, a decimal cursor. Up to 100 entries |
 | Named | inbox | Optional unread, since (hours) and all. Needs the session token. Listing leaves messages unread |
 | work | register, leave | None |
@@ -107,6 +108,12 @@ A coordinator assignment is kept in state and overrides the settings entry of th
 An agent with nothing queued marks itself free with `set --state free --context-loaded "skill-a,area:x"`. Through MCP, send now as a single dash with state free. The current task moves to `was` and its checkpoint is kept. `context-loaded` lists the skills and context loaded this session, and clears with a new session. The agent stays free through heartbeats, `done`, planning and role changes, until `set --now` gives it work. `free` lists live free agents, longest free first, with provider, time free, last work, checkpoint, loaded context and roles. The board shows the same in a Free agents panel.
 
 `send --to` takes an agent name, `role:<name>`, `provider:<prefix>`, `all`, or a comma-separated mix, for example `provider:codex,role:docs`. Each recipient gets one copy, deduplicated, never the sender. `all` reaches every registered agent that is not restricted. `all` and `provider:` need the coordinator with its key, or a lead for its own provider only. Role addressing is open to every agent. Copies share one thread and record the address in `Target`, so a reply goes to the sender only. An unknown role, or an address with no recipient other than the sender, is refused and nothing is sent. Restricted agents receive only direct coordinator or operator mail. Use `all` to announce relay changes, for example after an update.
+
+## Usage history and retirement candidates
+
+The host samples every agent every 15 minutes and keeps samples for 7 days. Each sample holds the agent's state, its context percent when reported during the interval, counts of heartbeats, sets and done calls, milliseconds working, waiting, free and idle, interruptions, blocked grants, and the usage collector's token total for the last 15 minutes when its reading is fresh. Counts since the last sample are kept in memory, so a restart starts a new interval. `usage --agent <name> --since <hours>` returns the samples, the unsampled current interval and the goals in goals.json that name the agent as an owner.
+
+`candidates` lists agents the coordinator or operator may want to retire, each with its reasons: context at or above 80% for an hour or more, free for two hours with no work given, or three or more interruptions and blocked grants in a day. Nothing is retired automatically. Report `--context` with heartbeats so the first rule has data. The board shows a sparkline per agent of working share and context over the last day, each agent's goals, and a Retirement candidates panel.
 
 ## Reservations and recovery
 
