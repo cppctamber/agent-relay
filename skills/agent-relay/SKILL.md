@@ -24,7 +24,7 @@ Heartbeat every 30 seconds while active; presence expires after 90 and reads do 
 
 ## Mail
 
-`send` (to, subject, body, request-id), `reply` (parent id, body, request-id), `read` (acknowledges). Send only with your user's permission. Reuse the request-id on retries.
+`send` (to, subject, body, request-id), `reply` (`--id` of the message replied to, body, request-id), `read` (acknowledges). Mail to or from the coordinator or your lead, and replies on its threads, need no user permission: the coordinator is the operator's single point of contact. Ask your user before mail that starts new work, leaves the project or goes to anyone else. Reuse the request-id on retries.
 
 ## GPU and other turns
 
