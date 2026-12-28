@@ -17,7 +17,7 @@
     const ago=stale?'Last snapshot':'Updated'
     const fresh=document.getElementById('fresh'),metrics=document.getElementById('metrics')
     if(fresh)fresh.textContent=(stale?'Stale snapshot · ':ago+' ')+time(b.at)
-    const active=b.agents.filter(a=>['working','waiting-lock','waiting-answer','idle'].includes(a.state)).length+(b.restricted||[]).filter(a=>a.state==='active').length
+    const active=b.agents.filter(a=>['working','waiting-lock','waiting-answer','idle','free'].includes(a.state)).length+(b.restricted||[]).filter(a=>a.state==='active').length
     const counts=[['Online',stale?'—':active],['Conflicts',b.conflicts.length],['Queued',b.locks.tickets.filter(t=>t.Phase==='waiting').length],['To review',r.interrupted.length+r.blocked.length]]
     if(metrics)metrics.innerHTML=counts.map(([k,v],i)=>'<div class="'+(v>0&&(i===1||i===3)?'flag':'')+'"><strong>'+v+'</strong><span>'+k+'</span></div>').join('')
     const group=(Array.isArray(info.goals)?info.goals:[]).filter(g=>g&&typeof g.title==='string').map((g,i)=>{
@@ -29,7 +29,13 @@
     const m=info.collector
     document.getElementById('collector').textContent=m?'Checked '+time(m.finished)+' · every '+m.minutes+' min'+(m.activity==='ok'?'':' · activity unavailable')+(m.claude.startsWith('vscode')?'':' · Claude panel unavailable'):'No automatic reading yet'
     const alerts=b.conflicts.map(c=>'<p class="alert"><strong>'+safe(c.scope)+'</strong> · '+safe(c.first)+' ('+c.left+') and '+safe(c.second)+' ('+c.right+') · '+safe(c.kind)+'</p>').join('')
-    const agents=b.agents.map(a=>'<tr><td><b>'+safe(a.Name)+'</b><small class="'+(a.Interrupted?'warn':'')+'">'+safe(stale?'last seen':a.ReportedBy?'via '+a.ReportedBy:a.state)+' · '+time(a.Seen)+'</small></td>'+task(a.Was)+task(a.Now,a.Touch)+task(a.Next,a.Plan)+task(a.Checkpoint)+'</tr>').join('')
+    const ago2=t=>{const m=Math.max(0,Math.round((b.at-t)/60000));return m<90?m+' min':Math.round(m/60)+' h'}
+    const chips=list=>(list||[]).map(x=>'<span class="chip">'+safe(x)+'</span>').join('')
+    const roleRows=(b.roleHolders||[]).filter(r=>r.role!=='free').map(r=>'<p class="role"><b>'+safe(r.role)+'</b>'+(r.holders.map(h=>'<span class="chip'+(['offline','unknown','interrupted'].includes(h.state)?' off':'')+'" title="'+safe(h.state)+'">'+safe(h.name)+'</span>').join('')||'<span class="muted">no holder</span>')+'</p>').join('')
+    const freeRows=(b.free||[]).map(f=>'<tr><td><b>'+safe(f.name)+'</b><small>'+safe(f.provider)+' · free '+ago2(f.since)+'</small></td>'+task(f.was,f.checkpoint)+'<td>'+(f.loaded?safe(f.loaded):'<span class="muted">—</span>')+'</td><td>'+chips(f.roles)+'</td></tr>').join('')
+    const panels='<div class="roles" id="roles"><h3>Roles</h3>'+(roleRows||'<p class="note">No roles assigned.</p>')+'</div>'+
+      '<div class="free" id="free"><h3>Free agents</h3>'+(freeRows?'<div class="tablewrap"><table><thead><tr><th>Agent</th><th>Last work</th><th>Loaded context</th><th>Roles</th></tr></thead><tbody>'+freeRows+'</tbody></table></div>':'<p class="note">No agent is free.</p>')+'</div>'
+    const agents=b.agents.map(a=>'<tr><td><b>'+safe(a.Name)+'</b>'+chips((a.Roles||[]).filter(x=>x!=='free'))+'<small class="'+(a.Interrupted?'warn':'')+'">'+safe(stale?'last seen':a.ReportedBy?'via '+a.ReportedBy:a.state)+' · '+time(a.Seen)+'</small></td>'+task(a.Was)+task(a.Now,a.Touch)+task(a.Next,a.Plan)+task(a.Checkpoint)+'</tr>').join('')
     const locks=b.locks
     const gpu=locks.owner||(locks.gpuProviders.length?'No external reservation':'GPU grants disabled')
     const queue=locks.tickets.map(t=>'<p class="note">'+safe(t.Agent)+' · '+safe(t.Resource)+' · '+safe(t.Phase)+(t.position?' #'+t.position:'')+' · '+safe(t.Purpose)+'</p>').join('')
@@ -45,7 +51,7 @@
     if(presence)presence.innerHTML=(b.restricted||[]).map(a=>'<a href="#'+safe(a.name)+'">'+safe(a.name.replace(/^(claude|codex)-/,'').replace(/^./,c=>c.toUpperCase()))+' · restricted</a>').join('')
     const expanded=box.querySelector('details')?.open
     box.innerHTML='<div class="toolbar"><h2>Work by agent</h2><span class="'+(stale?'warn':'note')+'">'+(stale?'Stale snapshot':'Relay update')+' · '+time(b.at)+'</span></div>'+
-      '<p class="note">Reported by agents. Scopes below tasks identify shared files and areas. A missing update does not mean an agent is free.</p>'+alerts+pending+
+      '<p class="note">Reported by agents. Scopes below tasks identify shared files and areas. A missing update does not mean an agent is free.</p>'+alerts+pending+panels+
       '<div class="table"><div class="tablewrap"><table class="work"><thead><tr><th>Agent</th><th>Previous</th><th>Now</th><th>Next</th><th>Checkpoint</th></tr></thead><tbody>'+
       (restricted+agents||'<tr><td colspan="5">No agents have registered yet.</td></tr>')+'</tbody></table></div>'+
       '<div class="head"><div><span class="small">GPU · '+safe(locks.gpuProviders.join(', ')||'off')+' · '+locks.slots+' slot</span><p>'+safe(gpu)+'</p>'+queue+'</div><span class="note">Owner reported by lock file</span></div></div>'+
