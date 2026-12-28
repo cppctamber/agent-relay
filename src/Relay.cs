@@ -159,7 +159,11 @@ namespace AgentRelay {
             return Json.Read<object>(data);
         }catch(Exception){return null;}
     }
-    public bool CanStop(){return s.Tickets.Count==0;}
+    // Stopping the host needs the coordinator key and no outstanding tickets.
+    public void Stop(Dictionary<string,string> p){
+        if(Restricted(Arg(p,"as"))||!Key(CoordinatorFile,Arg(p,"coordinator")))throw new ArgumentException("Coordinator key required");
+        if(s.Tickets.Count!=0)throw new ArgumentException("Release or cancel outstanding tickets first");
+    }
     public string Handle(Dictionary<string,string> p,long time){
         Tick(time);string cmd=Need(p,"cmd");
         string actor=Arg(p,"as");

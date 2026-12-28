@@ -15,6 +15,7 @@ delete env.RELAY_COORDINATOR
 delete env.RELAY_TOKEN
 const runWith=(extra,...args)=>execFileSync(exe,args,{cwd:dir,env:{...env,...extra},encoding:'utf8',windowsHide:true,stdio:'pipe',timeout:20000})
 const run=(...args)=>runWith({},...args)
+const stopKey=()=>({RELAY_COORDINATOR:readFileSync(join(dir,'state','coordinator.key'),'utf8').trim()})
 // PowerShell 7 when installed, otherwise Windows PowerShell.
 const shell=(()=>{try{execFileSync('pwsh.exe',['-NoProfile','-Command','exit'],{windowsHide:true,stdio:'ignore'});return 'pwsh.exe'}catch{return 'powershell.exe'}})()
 const clients=[]
@@ -93,7 +94,8 @@ try{
   assert.throws(()=>run('heartbeat','--as','claude-cli','--session','cli-1','--token',issued+'x'),/Token does not match/)
   runWith({RELAY_TOKEN:issued},'heartbeat','--as','claude-cli','--session','cli-1')
   run('leave','--as','claude-cli','--session','cli-1','--token',issued)
-  assert.throws(()=>run('stop'),/outstanding tickets/)
+  assert.throws(()=>run('stop'),/Coordinator key required/)
+  assert.throws(()=>runWith(stopKey(),'stop'),/outstanding tickets/)
   await a.data('renew',{ticket:t.Id})
   await a.data('release',{ticket:t.Id})
   const letter={to:'claude-beta',body:'line one\nline two',subject:'test','request-id':'m1'}
@@ -112,7 +114,7 @@ try{
   console.log('MCP stdio, pipe, role limits, registration, conflicts, private test mail and queue passed')
 }finally{
   for(const {proc,exit} of clients){proc.stdin.end();await exit}
-  if(started)run('stop')
+  if(started)runWith(stopKey(),'stop')
   await delay(300)
   rmSync(dir,{recursive:true,force:true,maxRetries:6})
 }

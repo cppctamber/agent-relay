@@ -95,7 +95,7 @@ namespace AgentRelay {
                             try{
                                 var p=Json.Read<Dictionary<string,string>>(ReadLine(server,2000,64000));
                                 if(p==null||p.Values.Any(v=>v==null||v.IndexOf('\0')>=0))throw new ArgumentException("Use string parameters");
-                                if(p["cmd"]=="stop"&&(!p.ContainsKey("as")||!config.Restricted.Contains(p["as"],StringComparer.OrdinalIgnoreCase))){if(!relay.CanStop())throw new ArgumentException("Release or cancel outstanding tickets first");run=false;reply="{\"stopping\":true}";}
+                                if(p["cmd"]=="stop"){relay.Stop(p);run=false;reply="{\"stopping\":true}";}
                                 else reply=relay.Handle(p,Relay.Time());
                                 reply="{\"ok\":true,\"data\":"+reply+"}";
                             }catch(Exception ex){reply=Json.Of(new{ok=false,error=ex.Message});}
@@ -135,7 +135,7 @@ namespace AgentRelay {
         if(!p.ContainsKey("as")&&Environment.GetEnvironmentVariable("RELAY_AGENT")!=null)p["as"]=Environment.GetEnvironmentVariable("RELAY_AGENT");
         if(cmd!="mcp"&&!p.ContainsKey("token")&&Environment.GetEnvironmentVariable("RELAY_TOKEN")!=null)p["token"]=Environment.GetEnvironmentVariable("RELAY_TOKEN");
         if(cmd=="revoke"||cmd=="approve"||cmd=="send")p["authorization"]=Environment.GetEnvironmentVariable("RELAY_OPERATOR")??"";
-        if(cmd=="send"||cmd=="report"||cmd=="observe")p["coordinator"]=Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"";
+        if(cmd=="send"||cmd=="report"||cmd=="observe"||cmd=="stop")p["coordinator"]=Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"";
         return p;
     }
     public static int Main(string[] args){

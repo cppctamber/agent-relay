@@ -44,6 +44,11 @@ namespace AgentRelay {
         }
         return text.ToString();
     }
+    static bool Stopped(params string[] args){
+        var req=new Dictionary<string,string>{{"cmd","stop"}};
+        for(int i=0;i<args.Length;i+=2)req[args[i]]=args[i+1];
+        relay.Stop(req);return true;
+    }
     static Ticket Ask(string name,string resource){
         return Json.Read<Ticket>(Call("request",name,"resource",resource,"purpose","test","seconds","60"));
     }
@@ -99,9 +104,12 @@ namespace AgentRelay {
                 Check(one.Was=="Models"&&one.Now=="Schema"&&one.Touch=="Server"&&one.Next=="","promote plan");
                 Denied(()=>Ask(c,"gpu"),"codex gpu");
                 File.WriteAllText(config.GpuLock,"other");
-                Check(relay.CanStop(),"can stop empty host");
+                Denied(()=>Stopped(),"stop without the coordinator key");
+                Denied(()=>Stopped("as",c,"session","s-"+c,"token",tokens[c]),"a lead cannot stop the host");
+                Denied(()=>Stopped("as",restricted,"coordinator",lead),"a restricted agent cannot stop the host");
+                Check(Stopped("coordinator",lead),"stop an empty host with the coordinator key");
                 var first=Ask(a,"gpu");var second=Ask(b,"gpu");
-                Check(!relay.CanStop(),"protect active queue from shutdown");
+                Denied(()=>Stopped("coordinator",lead),"protect active queue from shutdown");
                 Check(first.Phase=="waiting"&&second.Phase=="waiting"&&File.ReadAllText(config.GpuLock)=="other","respect legacy");
                 File.Delete(config.GpuLock);relay.Tick(clock);
                 Check(File.ReadAllText(config.GpuLock).Contains(first.Id),"exclusive create");
