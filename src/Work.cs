@@ -119,17 +119,21 @@ namespace AgentRelay {
         Agent a;long when;
         return Restricted(name)?s.Presence.TryGetValue(name,out when)&&when>0&&now-when<90000:s.Agents.TryGetValue(name,out a)&&a.Live(now);
     }
-    // True when this call registers a session and needs a new token. A name held by a live session or by tickets needs its token.
+    // True when this call registers a session and needs a new token. A token implies its session; a supplied --session must match it.
+    // Registering again under the same session issues a new token and invalidates the old one, so a restarted client is not locked out.
+    // Another session cannot register a name held by a live session or by tickets.
     bool Authenticate(string cmd,string name,Dictionary<string,string> p){
         Credential c;string token=Arg(p,"token");
         bool known=s.Tokens.TryGetValue(name,out c);
         if(token!=""){
-            if(!known||c.Session!=Arg(p,"session")||c.Hash!=Digest(token))throw new ArgumentException("Token does not match this agent and session");
+            if(!known||c.Hash!=Digest(token))throw new ArgumentException("Token does not match this agent");
+            if(p.ContainsKey("session")&&p["session"]!=c.Session)throw new ArgumentException("--session differs from the session this token was issued for");
+            p["session"]=c.Session;
             return false;
         }
         if(cmd!="join"&&cmd!="set")throw new ArgumentException("Supply this session's token with --token or RELAY_TOKEN. Register to obtain one.");
-        if(known&&(Present(name)||s.Tickets.Any(x=>x.Agent==name)))throw new ArgumentException("This name is held by a live session or by tickets. Supply its token, or wait until presence expires and its tickets end.");
         if(!Regex.IsMatch(Arg(p,"session"),@"^[A-Za-z0-9_.-]{1,100}$"))throw new ArgumentException("Registration requires --session");
+        if(known&&c.Session!=p["session"]&&(Present(name)||s.Tickets.Any(x=>x.Agent==name)))throw new ArgumentException("This name is held by a live session or by tickets. Register again from the same session, or wait until presence expires and its tickets end.");
         return true;
     }
     string Issue(string name,Dictionary<string,string> p){

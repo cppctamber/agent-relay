@@ -9,6 +9,9 @@ namespace AgentRelay {
     static void Denied(Action a,string reason){
         try{a();}catch(ArgumentException){total++;return;}throw new Exception("Expected denial "+reason);
     }
+    static string Refusal(Action a){
+        try{a();}catch(ArgumentException e){total++;return e.Message;}throw new Exception("Expected a refusal");
+    }
     static Relay relay; static long clock;
     static readonly Dictionary<string,string> tokens=new Dictionary<string,string>(),sessions=new Dictionary<string,string>();
     // Raw sends exactly the supplied fields. Call adds the actor's session and token and keeps any token issued.
@@ -90,7 +93,13 @@ namespace AgentRelay {
                 Denied(()=>Raw("inbox",b,"session","s-"+b),"inbox without a token");
                 Denied(()=>Raw("inbox",b,"session","s-"+a,"token",tokens[a]),"another agent's inbox");
                 Denied(()=>Raw("register",a,"session","other-session"),"live session takeover");
-                Denied(()=>Raw("register",a,"session","s-"+a),"live session re-registration without its token");
+                string replaced=tokens[a];
+                tokens[a]=(string)Json.Read<Dictionary<string,object>>(Raw("register",a,"session","s-"+a))["Token"];
+                Check(tokens[a]!=replaced,"the same session re-registers while live and gets a new token");
+                Check(Refusal(()=>Raw("heartbeat",a,"token",replaced)).Contains("Token does not match"),"the replaced token is refused");
+                Check(Json.Read<Agent>(Raw("heartbeat",a,"token",tokens[a])).Name==a,"a token alone implies its session");
+                Check(Refusal(()=>Raw("heartbeat",a,"session","other","token",tokens[a])).Contains("--session differs"),"a mismatched session is named in the refusal");
+                Check(Json.Read<Agent>(Raw("set",a,"token",tokens[a],"now","Models")).Now=="Models","token-only set on a registered session");
                 Check(Call("register",a).Contains("Models")&&!Call("register",a).Contains("Token"),"same session re-registers with its token");
                 Denied(()=>Call("report",c,"for",a,"now","wrong"),"a lead reports only on its own provider");
                 Call("set","codex-other","now","Own work");
@@ -162,6 +171,9 @@ namespace AgentRelay {
                 Denied(()=>Raw("inbox",restricted,"session","private-token"),"restricted inbox without its token");
                 Denied(()=>Raw("inbox",restricted,"session","s-"+c,"token",tokens[c]),"codex identity reading a restricted inbox");
                 Denied(()=>Raw("register",restricted,"session","another-guest"),"live restricted session takeover");
+                var guestAgain=Json.Read<Dictionary<string,object>>(Raw("register",restricted,"session","private-token"));
+                Check((string)guestAgain["Token"]!=tokens[restricted],"a restricted agent re-registers from the same session");
+                tokens[restricted]=(string)guestAgain["Token"];
                 var grant=Json.Read<Ticket>(Call("approve",a,"for",b,"purpose","soak","seconds","600","authorization",pass));
                 clock+=2500;
                 var soak=Json.Read<Ticket>(Call("request",b,"resource","gpu","purpose","soak","seconds","600","approval",grant.Id));

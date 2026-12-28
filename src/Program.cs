@@ -146,8 +146,8 @@ namespace AgentRelay {
             if(args.Length==0||args[0]=="help"){
                 Console.WriteLine("Relay mcp | status | agents | recovery | usage | get /usage/agents | goals | skills | events | watch | locks | ping | stop");
                 Console.WriteLine("Relay set --as codex-name --now task --touch scope --next task --plan scope --checkpoint note");
-                Console.WriteLine("Relay register | heartbeat | done | leave | inbox | send | read | reply | request | renew | cancel | release --as provider-name --session id");
-                Console.WriteLine("register prints a session token once. Supply it to later calls with --token or RELAY_TOKEN.");
+                Console.WriteLine("Relay register | heartbeat | done | leave | inbox | send | read | reply | request | renew | cancel | release --as provider-name [--session id]");
+                Console.WriteLine("register --session id prints a session token once. Later calls need --as and the token, from --token or RELAY_TOKEN. The token implies its session.");
                 Console.WriteLine("See README.md for fields and limits. Local pipe: "+channel);return 0;
             }
             if(args[0]=="test"){Tests.Run();return 0;}
