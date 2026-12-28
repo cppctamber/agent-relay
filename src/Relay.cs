@@ -29,6 +29,7 @@ namespace AgentRelay {
         long boot=history.Count>0?history[0].At:0;
         restart=s.Started==0?"first launch":boot>s.Started?"Windows restart · "+history[0].Kind:
           s.Orderly?"relay stopped normally":boot==0?"unclean relay exit · Windows history unknown":"unclean relay exit on same boot";
+        foreach(string lead in settings.Leads)Valid(lead);
         db.Run("BEGIN IMMEDIATE");
         foreach(var a in s.Agents.Values){
             if(a.Now!=""&&a.ReportedBy==null)a.Interrupted=true;
@@ -163,11 +164,10 @@ namespace AgentRelay {
         Tick(time);string cmd=Need(p,"cmd");
         string actor=Arg(p,"as");
         if(cmd=="observe"){
-            var roles=(Dictionary<string,string>)Roles();
             string who=Valid(Need(p,"for"));
-            if(Restricted(actor)||!roles.Values.Contains(actor)||!Restricted(who))throw new ArgumentException("Only a lead observing restricted presence");
+            if(Restricted(actor)||!Restricted(who))throw new ArgumentException("Only a lead or the coordinator observing restricted presence");
             Authenticate(cmd,actor,p);
-            if(!Key(CoordinatorFile,Arg(p,"coordinator")))throw new ArgumentException("Coordinator key required");
+            if(!Lead(actor,who)&&!Coordinator(actor,p))throw new ArgumentException("Use a lead of the agent's provider, or the coordinator with the coordinator key");
             var observed=Need(p,"state");
             if(observed!="active"&&observed!="offline")throw new ArgumentException("Use active or offline");
             db.Run("BEGIN IMMEDIATE");

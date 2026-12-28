@@ -67,7 +67,9 @@ namespace AgentRelay {
     public int MaxSeconds {get;set;}
     public int LongTurnSeconds {get;set;}
     public bool ExportProjectMail {get;set;}
-    public Settings(){OperatorName="operator";Restricted=new string[0];GpuProviders=new string[0]; MaxSeconds=120; LongTurnSeconds=600;}
+    // Agent names the operator grants the lead role. A lead reports and observes agents of its own provider.
+    public string[] Leads {get;set;}
+    public Settings(){OperatorName="operator";Restricted=new string[0];GpuProviders=new string[0];Leads=new string[0]; MaxSeconds=120; LongTurnSeconds=600;}
  }
  internal sealed class Message {
     public string Id {get;set;}
@@ -96,10 +98,17 @@ namespace AgentRelay {
     }
     bool Restricted(string name){return settings.Restricted.Contains(name,StringComparer.OrdinalIgnoreCase);}
     static bool Key(string file,string value){return value.Length>=32&&File.Exists(file)&&File.ReadAllText(file).Trim()==value;}
-    // The operator proves itself with the operator key. The Claude coordinator named in the roles file proves itself with the coordinator key.
+    // The operator proves itself with the operator key. The coordinator named in the roles file proves itself with the coordinator key.
     bool Operator(string actor,Dictionary<string,string> p){
         if(actor==settings.OperatorName)return Key(AdminFile,Arg(p,"authorization"));
-        return actor.StartsWith("claude-")&&actor==Arg((Dictionary<string,string>)Roles(),"coordinator")&&Key(CoordinatorFile,Arg(p,"coordinator"));
+        return actor.StartsWith("claude-")&&Coordinator(actor,p);
+    }
+    bool Coordinator(string actor,Dictionary<string,string> p){
+        return actor==Arg(Roles(),"coordinator")&&Key(CoordinatorFile,Arg(p,"coordinator"));
+    }
+    // A lead holds no key. Its own session token proves it, and the role covers only agents of its provider.
+    bool Lead(string actor,string who){
+        return settings.Leads.Contains(actor)&&actor.Split('-')[0]==who.Split('-')[0];
     }
     static string Digest(string token){
         using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(token))).Replace("-","");
@@ -142,11 +151,9 @@ namespace AgentRelay {
         return settings.Restricted.Select(n=>{long when;bool known=s.Presence.TryGetValue(n,out when);return new{name=n,state=!known?"unknown":when<0?"offline":now-when<90000?"active":"stale",seen=known?(long?)Math.Abs(when):null};}).ToArray();
     }
     Agent Report(string reporter,Dictionary<string,string> p){
-        var roles=(Dictionary<string,string>)Roles();
         string who=Valid(Need(p,"for"));
         if(Restricted(who))throw new ArgumentException("Restricted. No project assignment.");
-        if(reporter!=Arg(roles,"coordinator")&&reporter!=Arg(roles,who.Split('-')[0]+" lead"))throw new ArgumentException("Use the provider lead or coordinator");
-        if(!Key(CoordinatorFile,Arg(p,"coordinator")))throw new ArgumentException("Coordinator key required");
+        if(!Lead(reporter,who)&&!Coordinator(reporter,p))throw new ArgumentException("Use a lead of the agent's provider, or the coordinator with the coordinator key");
         Agent a;
         if(s.Agents.TryGetValue(who,out a)&&(a.ReportedBy==null||a.Interrupted))throw new ArgumentException("Preserving the agent's own handoff. Ask the owner to update it.");
         var item=new Agent{Name=who,ReportedBy=reporter,Was=One(Arg(p,"was")),Now=One(Arg(p,"now")),Next=One(Arg(p,"next")),
@@ -224,15 +231,16 @@ namespace AgentRelay {
         }
         return result;
     }
-    object Roles(){
+    // The coordinator comes from the roles file. Leads come only from settings.
+    Dictionary<string,string> Roles(){
         var roles=new Dictionary<string,string>();
         try{
             foreach(var line in File.ReadLines(Path.Combine(settings.ProjectMail,"COORDINATOR.md")).Take(12)){
-                var m=Regex.Match(line,@"^(Coordinator|Codex lead|Claude lead):\s*\**(Codex|Claude)\s+([A-Za-z0-9-]+)",RegexOptions.IgnoreCase);
-                if(m.Success)roles[m.Groups[1].Value.ToLowerInvariant()]=(m.Groups[2].Value+"-"+m.Groups[3].Value).ToLowerInvariant();
+                var m=Regex.Match(line,@"^Coordinator:\s*\**(Codex|Claude)\s+([A-Za-z0-9-]+)",RegexOptions.IgnoreCase);
+                if(m.Success)roles["coordinator"]=(m.Groups[1].Value+"-"+m.Groups[2].Value).ToLowerInvariant();
             }
-            if(!roles.ContainsKey("claude lead")&&Arg(roles,"coordinator").StartsWith("claude-"))roles["claude lead"]=roles["coordinator"];
         }catch(IOException){}catch(UnauthorizedAccessException){}
+        foreach(var group in settings.Leads.GroupBy(n=>n.Split('-')[0]))roles[group.Key+" lead"]=String.Join(", ",group);
         return roles;
     }
     object Board(){

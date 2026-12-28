@@ -60,10 +60,11 @@ namespace AgentRelay {
                 new Mark(clock-60000,1074),new Mark(clock-59000,13),new Mark(clock,12)});
             Check(history[0].Kind=="orderly"&&history[1].Kind=="unexpected","separate boot windows");
             Check(Recovery.Classify(new List<Mark>{new Mark(clock,12)})[0].Kind=="unknown","absence is not evidence");
-            const string restricted="claude-example-guest";
-            var config=new Settings{GpuProviders=new[]{"claude"},Restricted=new[]{restricted},GpuLock=Path.Combine(root,"dummy.lock"),ProjectMail=root};
+            const string restricted="claude-example-guest",codexGuest="codex-example-guest";
             const string a="claude-test1",b="claude-test2",c="codex-test";
-            File.WriteAllText(Path.Combine(root,"COORDINATOR.md"),"Coordinator: **Claude Test1**\nCodex lead: **Codex Test**");
+            var config=new Settings{GpuProviders=new[]{"claude"},Restricted=new[]{restricted,codexGuest},Leads=new[]{c},GpuLock=Path.Combine(root,"dummy.lock"),ProjectMail=root};
+            // The lead line in the roles file grants nothing. Leads come from settings.
+            File.WriteAllText(Path.Combine(root,"COORDINATOR.md"),"Coordinator: **Claude Test1**\nCodex lead: **Codex Other**");
             string id;
             string fakeKey=Path.Combine(root,"state","operator.key"),coordinatorKey=Path.Combine(root,"state","coordinator.key");
             using(relay=new Relay(root,config,history,clock)){
@@ -81,7 +82,11 @@ namespace AgentRelay {
                 Denied(()=>Raw("register",a,"session","other-session"),"live session takeover");
                 Denied(()=>Raw("register",a,"session","s-"+a),"live session re-registration without its token");
                 Check(Call("register",a).Contains("Models")&&!Call("register",a).Contains("Token"),"same session re-registers with its token");
-                Denied(()=>Call("report",c,"for",a,"now","wrong","coordinator",lead),"preserve first-party status");
+                Denied(()=>Call("report",c,"for",a,"now","wrong"),"a lead reports only on its own provider");
+                Call("set","codex-other","now","Own work");
+                Denied(()=>Call("report",c,"for","codex-other","now","wrong"),"preserve first-party status");
+                Denied(()=>Call("report","codex-other","for","codex-new","now","prep","coordinator",lead),"a lead named only in the roles file has no lead role");
+                Check(Call("report",c,"for","codex-new","now","prep").Contains("\"ReportedBy\":\"codex-test\""),"a settings lead reports on its own provider without a key");
                 Denied(()=>Call("report",a,"for","claude-new","now","prep"),"report needs the coordinator key");
                 Call("report",a,"for","claude-new","now","prep","coordinator",lead);
                 Denied(()=>Ask("claude-new","build"),"a lead report cannot claim a resource");
@@ -118,8 +123,14 @@ namespace AgentRelay {
                 string pass=File.ReadAllText(fakeKey);
                 Denied(()=>Call("approve",a,"for",c,"purpose","soak","seconds","600","authorization",pass),"long approval cannot override provider policy");
                 Denied(()=>Call("approve",a,"for",b,"purpose","soak","seconds","600","authorization",lead),"coordinator key grants no operator power");
-                Denied(()=>Call("observe",c,"for",restricted,"state","active"),"observe needs the coordinator key");
-                Check(Call("observe",c,"for",restricted,"state","active","coordinator",lead).Contains("active"),"lead observes guest");
+                Denied(()=>Call("observe",c,"for",restricted,"state","active","coordinator",lead),"a lead observes only its own provider");
+                Denied(()=>Call("observe",a,"for",restricted,"state","active"),"the coordinator observes with the coordinator key");
+                Check(Call("observe",a,"for",restricted,"state","active","coordinator",lead).Contains("active"),"coordinator observes guest");
+                Check(Call("observe",c,"for",codexGuest,"state","active").Contains("active"),"lead observes its own provider's guest with its token");
+                Denied(()=>Raw("observe",c,"for",codexGuest,"state","active"),"lead observing needs its token");
+                Denied(()=>Call("approve",c,"for",b,"purpose","soak","seconds","600"),"a lead cannot hand out GPU turns");
+                Denied(()=>Call("revoke",c,"ticket","none","reason","test"),"a lead cannot revoke");
+                Denied(()=>Call("send",c,"to",codexGuest,"subject","in","body","no"),"a lead cannot message a restricted agent");
                 Denied(()=>Call("observe",b,"for",restricted,"state","active","coordinator",lead),"no nonlead presence reports");
                 Call("register",restricted,"now","private-test-label","session","private-token");
                 var limited=Call("status",a);

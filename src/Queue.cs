@@ -78,7 +78,7 @@ namespace AgentRelay {
     object Queue(string command,string name,Dictionary<string,string> p){
         Agent a;
         if(command=="approve"||command=="revoke"){
-            if(name!=settings.OperatorName&&name!=Arg((Dictionary<string,string>)Roles(),"coordinator"))throw new ArgumentException("Coordinator or operator required");
+            if(name!=settings.OperatorName&&name!=Arg(Roles(),"coordinator"))throw new ArgumentException("Coordinator or operator required");
             if(!File.Exists(AdminFile)||File.ReadAllText(AdminFile).Trim()!=Need(p,"authorization"))throw new ArgumentException("Local operator authorization required");
         }
         if(command=="approve"){

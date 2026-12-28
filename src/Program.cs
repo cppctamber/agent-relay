@@ -78,7 +78,7 @@ namespace AgentRelay {
         catch(IOException){return;}
         using(ownership){
             var config=Json.Read<Settings>(File.ReadAllText(Path.Combine(root,"settings.json")));
-            if(config==null||config.Restricted==null||String.IsNullOrWhiteSpace(config.OperatorName)||config.OperatorName.Contains("-")||config.RefreshMinutes<0||String.IsNullOrWhiteSpace(config.ProjectMail)||String.IsNullOrWhiteSpace(config.GpuLock)||config.GpuProviders==null||config.MaxSeconds<=0||config.MaxSeconds>3600||config.LongTurnSeconds<config.MaxSeconds||config.LongTurnSeconds>3600)
+            if(config==null||config.Restricted==null||String.IsNullOrWhiteSpace(config.OperatorName)||config.OperatorName.Contains("-")||config.RefreshMinutes<0||String.IsNullOrWhiteSpace(config.ProjectMail)||String.IsNullOrWhiteSpace(config.GpuLock)||config.GpuProviders==null||config.Leads==null||config.MaxSeconds<=0||config.MaxSeconds>3600||config.LongTurnSeconds<config.MaxSeconds||config.LongTurnSeconds>3600)
                 throw new InvalidDataException("Check settings.json");
             using(var relay=new Relay(root,config,Recovery.Scan(),Relay.Time())){
                 Log("Ready "+channel);bool run=true;

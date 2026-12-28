@@ -9,6 +9,7 @@ $settings = [ordered]@{
     ProjectMail = Join-Path $state 'inbox'
     ExportProjectMail = $false
     Restricted = @()
+    Leads = @()
     GpuLock = Join-Path $state 'gpu.lock'
     GpuProviders = @()
     MaxSeconds = 120
