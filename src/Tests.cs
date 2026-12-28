@@ -251,7 +251,10 @@ namespace AgentRelay {
                 Check(Json.Read<Message>(Call("reply",b,"id",id,"body","reply")).Thread==id,"reply");
                 Check(Call("events",a).Contains("mail.read"),"cursor replay");
                 Check(!Call("events",a,"after","999999").Contains("mail.read"),"cursor lower bound");
-                Call("set",b,"now","Soak");
+                Check(Json.Read<Agent>(Call("heartbeat",b)).Name==b,"heartbeat resumes within the grace after an orderly restart");
+                clock+=121000;relay.Tick(clock);
+                Denied(()=>Call("heartbeat",a),"work not resumed within the grace is interrupted");
+                Check(Json.Read<Agent>(Call("heartbeat",b)).Name==b,"a session that resumed keeps working after the grace");
                 kept=Ask(b,"gpu");
                 Call("renew",b,"ticket",kept.Id,"worker",System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
             }

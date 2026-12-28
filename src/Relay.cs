@@ -12,9 +12,11 @@ namespace AgentRelay {
     Store db;
     State s;
     Settings settings;
-    long now,lastBoard,lastScan;
+    long now,lastBoard,lastScan,grace;
     bool changed;
     string restart,fault;
+    // After an orderly stop, sessions have this long to heartbeat before their work is marked interrupted.
+    const int Grace=120000;
     List<Boot> history;
     string AdminFile{get{return Path.Combine(folder,"operator.key");}}
     string CoordinatorFile{get{return Path.Combine(folder,"coordinator.key");}}
@@ -30,15 +32,12 @@ namespace AgentRelay {
         Load();
         foreach(var name in settings.Restricted)s.Agents.Remove(Valid(name));
         long boot=history.Count>0?history[0].At:0;
-        bool rebooted=boot>s.Started;
+        bool rebooted=boot>s.Started,orderly=s.Started!=0&&!rebooted&&s.Orderly;
         restart=s.Started==0?"first launch":rebooted?"Windows restart · "+history[0].Kind:
           s.Orderly?"relay stopped normally":boot==0?"unclean relay exit · Windows history unknown":"unclean relay exit on same boot";
         foreach(string lead in settings.Leads)Valid(lead);
         db.Run("BEGIN IMMEDIATE");
-        foreach(var a in s.Agents.Values){
-            if(a.Now!=""&&a.ReportedBy==null)a.Interrupted=true;
-            else a.State="offline";
-        }
+        if(orderly)grace=time+Grace;else Interrupt(Int64.MaxValue);
         // Old sessions never resume or inherit GPU permission on startup. A grant still in its granting phase was never seen as granted.
         foreach(var t in s.Tickets.ToArray()){
             // Process IDs from an earlier Windows session name nothing.
@@ -51,6 +50,14 @@ namespace AgentRelay {
         s.Approvals.Clear();s.Started=time;s.BootAt=boot;s.Orderly=false;
         Event("relay.started","relay",new{restart,boot});Commit();
         Sweep();Export();Publish();
+    }
+    // Marks work of sessions not seen since the given time as interrupted, and other entries offline.
+    void Interrupt(long since){
+        foreach(var a in s.Agents.Values.Where(x=>x.Seen<since)){
+            if(a.Now!=""&&a.ReportedBy==null)a.Interrupted=true;
+            else a.State="offline";
+        }
+        changed=true;
     }
     void Load(){
         var json=db.Run("SELECT data FROM snapshot WHERE id=1").FirstOrDefault();
@@ -95,6 +102,10 @@ namespace AgentRelay {
     }
     void Step(long time){
         now=time;
+        if(grace!=0&&now>=grace){
+            grace=0;db.Run("BEGIN IMMEDIATE");
+            try{Interrupt(s.Started);Commit();}catch{Rollback();throw;}
+        }
         if(s.Tickets.Count!=0){
             db.Run("BEGIN IMMEDIATE");
             try{var prev=Json.Of(s.Tickets);QueueTick();if(Json.Of(s.Tickets)!=prev)Commit();else db.Run("ROLLBACK");}
