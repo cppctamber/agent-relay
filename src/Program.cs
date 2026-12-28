@@ -120,7 +120,9 @@ namespace AgentRelay {
             return response.Substring(prefix.Length,response.Length-prefix.Length-1);
         }
     }
-    static Dictionary<string,string> Parse(string[] args){
+    // Value-less switches. Every other key takes the next argument verbatim, even one that starts with --.
+    static readonly string[] Switches={"unread","all"};
+    internal static Dictionary<string,string> Parse(string[] args){
         int i=1;
         var cmd=args[0].ToLowerInvariant();
         if(cmd=="get"&&args.Length>1){cmd=args[1].TrimStart('/');i=2;}
@@ -129,14 +131,16 @@ namespace AgentRelay {
         if(cmd=="role"){foreach(string field in new[]{"action","role","agents"})if(i<args.Length&&!args[i].StartsWith("--"))p[field]=args[i++];}
         else if(i<args.Length&&!args[i].StartsWith("--"))p["resource"]=args[i++];
         while(i<args.Length){
-            // A key with no value, such as --unread, is a flag set to true.
             string k=args[i++];if(!k.StartsWith("--"))throw new ArgumentException("Expected --key value");
-            p.Add(k.Substring(2),i<args.Length&&!args[i].StartsWith("--")?args[i++]:"true");
+            k=k.Substring(2);
+            if(Switches.Contains(k)){p.Add(k,"true");continue;}
+            if(i>=args.Length)throw new ArgumentException("Supply a value for --"+k);
+            p.Add(k,args[i++]);
         }
         if(!p.ContainsKey("as")&&Environment.GetEnvironmentVariable("RELAY_AGENT")!=null)p["as"]=Environment.GetEnvironmentVariable("RELAY_AGENT");
         if(cmd!="mcp"&&!p.ContainsKey("token")&&Environment.GetEnvironmentVariable("RELAY_TOKEN")!=null)p["token"]=Environment.GetEnvironmentVariable("RELAY_TOKEN");
-        if(cmd=="revoke"||cmd=="approve"||cmd=="send")p["authorization"]=Environment.GetEnvironmentVariable("RELAY_OPERATOR")??"";
-        if(cmd=="send"||cmd=="report"||cmd=="observe"||cmd=="stop"||cmd=="role"||cmd=="supersede")p["coordinator"]=Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"";
+        if(cmd=="revoke"||cmd=="approve"||cmd=="send"||cmd=="supersede")p["authorization"]=Environment.GetEnvironmentVariable("RELAY_OPERATOR")??"";
+        if(cmd=="send"||cmd=="reply"||cmd=="report"||cmd=="observe"||cmd=="stop"||cmd=="role"||cmd=="supersede")p["coordinator"]=Environment.GetEnvironmentVariable("RELAY_COORDINATOR")??"";
         return p;
     }
     public static int Main(string[] args){
