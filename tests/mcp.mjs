@@ -15,6 +15,8 @@ delete env.RELAY_COORDINATOR
 delete env.RELAY_TOKEN
 const runWith=(extra,...args)=>execFileSync(exe,args,{cwd:dir,env:{...env,...extra},encoding:'utf8',windowsHide:true,stdio:'pipe',timeout:20000})
 const run=(...args)=>runWith({},...args)
+// PowerShell 7 when installed, otherwise Windows PowerShell.
+const shell=(()=>{try{execFileSync('pwsh.exe',['-NoProfile','-Command','exit'],{windowsHide:true,stdio:'ignore'});return 'pwsh.exe'}catch{return 'powershell.exe'}})()
 const clients=[]
 let started=false
 async function client(...args){
@@ -52,7 +54,7 @@ async function client(...args){
 try{
   for(const file of ['Relay.exe','RelayHost.exe','Initialize.ps1'])
     copyFileSync(new URL('../build/'+file,import.meta.url),join(dir,file))
-  execFileSync('pwsh.exe',['-NoProfile','-File',join(dir,'Initialize.ps1')],{cwd:dir,windowsHide:true})
+  execFileSync(shell,['-NoProfile','-ExecutionPolicy','Bypass','-File',join(dir,'Initialize.ps1')],{cwd:dir,windowsHide:true})
   const config=JSON.parse(readFileSync(join(dir,'settings.json'),'utf8'))
   assert.deepEqual(config.GpuProviders,[])
   assert.equal(config.RefreshMinutes,0)
