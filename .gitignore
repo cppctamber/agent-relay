@@ -13,3 +13,6 @@
 !/src/activity.mjs
 !/tests/
 !/tests/*.mjs
+!/skills/
+!/skills/*/
+!/skills/*/SKILL.md
