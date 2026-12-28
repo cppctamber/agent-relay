@@ -49,6 +49,11 @@ namespace AgentRelay {
         for(int i=0;i<args.Length;i+=2)req[args[i]]=args[i+1];
         relay.Stop(req);return true;
     }
+    static string Cursor(){return Json.Read<Dictionary<string,object>>(relay.Handle(new Dictionary<string,string>{{"cmd","status"}},clock))["cursor"].ToString();}
+    static string Orphan(){return "AgentRelay "+Guid.NewGuid().ToString("N")+" claude-gone test";}
+    static System.Diagnostics.Process Worker(){
+        return System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ping.exe","-n 30 127.0.0.1"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true});
+    }
     static Ticket Ask(string name,string resource){
         return Json.Read<Ticket>(Call("request",name,"resource",resource,"purpose","test","seconds","60"));
     }
@@ -163,6 +168,46 @@ namespace AgentRelay {
                 Check(soak.Phase=="granted"&&soak.Deadline==clock+600000&&soak.Expires==clock+30000,"long turn still expires without heartbeat");
                 Call("release",b,"ticket",soak.Id,"confirmed","stopped");
                 Denied(()=>Call("request",b,"resource","gpu","purpose","soak","seconds","600","approval",grant.Id),"approval consumed");
+                var self=System.Diagnostics.Process.GetCurrentProcess();
+                long selfStart=Relay.StartOf(self.Id);
+                Check(selfStart!=0&&Relay.WorkerAlive(new Ticket{Worker=self.Id,WorkerStart=selfStart}),"bound worker alive");
+                Check(!Relay.WorkerAlive(new Ticket{Worker=self.Id,WorkerStart=selfStart-1}),"a reused PID is not the bound worker");
+                clock+=2100;
+                var live=Ask(a,"gpu");
+                Denied(()=>Call("renew",a,"ticket",live.Id,"worker","999999999"),"bind only a running process");
+                Call("renew",a,"ticket",live.Id,"worker",self.Id.ToString());
+                Check(Call("locks",a).Contains("\"Worker\":"+self.Id),"worker bound");
+                Denied(()=>Call("release",a,"ticket",live.Id,"confirmed","stopped"),"owner release refused while the worker runs");
+                string mark=Cursor();
+                Raw("revoke","operator","ticket",live.Id,"reason","override test","confirmed","stopped","authorization",pass);
+                Check(!Call("locks",a).Contains(live.Id)&&!File.Exists(config.GpuLock),"override drops a ticket whose worker is alive");
+                Check(Call("events",a,"after",mark).Contains("\"workerAlive\":true,\"marker\":\"ours\""),"override records the live worker and marker");
+                clock+=2100;
+                var foreign=Ask(a,"gpu");
+                File.WriteAllText(config.GpuLock,"foreign tool");
+                Raw("revoke","operator","ticket",foreign.Id,"reason","test","confirmed","stopped","authorization",pass);
+                Check(!Call("locks",a).Contains(foreign.Id)&&File.ReadAllText(config.GpuLock)=="foreign tool","override leaves a foreign marker alone");
+                File.WriteAllText(config.GpuLock,Orphan());relay.Tick(clock);
+                Check(!File.Exists(config.GpuLock),"orphaned marker removed on tick");
+                clock+=2100;
+                var job=Ask(a,"gpu");
+                using(var child=Worker()){
+                    Call("renew",a,"ticket",job.Id,"worker",child.Id.ToString());
+                    clock+=31000;relay.Tick(clock);
+                    Check(Call("locks",a).Contains("\"Phase\":\"blocked\""),"expired grant with a running worker blocks");
+                    child.Kill();child.WaitForExit();
+                }
+                relay.Tick(clock);
+                Check(!Call("locks",a).Contains(job.Id)&&!File.Exists(config.GpuLock),"blocked grant finishes once its bound worker exits");
+                clock+=2100;
+                var quick=Ask(a,"gpu");
+                using(var child=Worker()){
+                    Call("renew",a,"ticket",quick.Id,"worker",child.Id.ToString());
+                    child.Kill();child.WaitForExit();
+                }
+                clock+=31000;relay.Tick(clock);
+                Check(!Call("locks",a).Contains(quick.Id)&&!File.Exists(config.GpuLock),"grant past its lease finishes when its bound worker has exited");
+                Call("heartbeat",b);
                 var t=Ask(a,"build");var v=Ask(b,"build");clock+=20000;
                 Call("renew",b,"ticket",v.Id);clock+=11000;relay.Tick(clock);
                 Check(!Call("locks",a).Contains(t.Id),"lapsed non-GPU lease");
@@ -188,7 +233,11 @@ namespace AgentRelay {
                 Raw("heartbeat",drifter,"session","new-session","token",(string)taken["Token"]);
                 Check(Json.Read<Agent>(Raw("set",drifter,"session","new-session","token",(string)taken["Token"],"now","Resumed")).Now=="Resumed","takeover after expiry with no tickets");
             }
-            using(relay=new Relay(root,config,history,clock+2000)){
+            File.WriteAllText(config.GpuLock,Orphan());
+            clock+=2000;
+            Ticket kept;
+            using(relay=new Relay(root,config,history,clock)){
+                Check(!File.Exists(config.GpuLock),"orphaned marker removed at startup");
                 string interrupted=Call("recovery",a);
                 Check(interrupted.Contains("Schema")&&!interrupted.Contains("\"Name\":\"codex-test\""),"interrupted checkpoint");
                 Check(Call("messages",b).Contains("sample body"),"durable inbox");
@@ -196,6 +245,16 @@ namespace AgentRelay {
                 Check(Json.Read<Message>(Call("reply",b,"id",id,"body","reply")).Thread==id,"reply");
                 Check(Call("events",a).Contains("mail.read"),"cursor replay");
                 Check(!Call("events",a,"after","999999").Contains("mail.read"),"cursor lower bound");
+                Call("set",b,"now","Soak");
+                kept=Ask(b,"gpu");
+                Call("renew",b,"ticket",kept.Id,"worker",System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
+            }
+            clock+=2000;
+            using(relay=new Relay(root,config,Recovery.Classify(new List<Mark>{new Mark(clock-1000,12)}),clock)){
+                string held=Call("locks",b);
+                Check(held.Contains(kept.Id)&&held.Contains("\"Phase\":\"blocked\"")&&held.Contains("\"Worker\":0")&&File.Exists(config.GpuLock),"a Windows restart clears worker bindings and keeps the grant blocked");
+                Raw("revoke","operator","ticket",kept.Id,"reason","test","confirmed","stopped","authorization",File.ReadAllText(fakeKey));
+                Check(!File.Exists(config.GpuLock),"override after a restart removes our marker");
             }
             Console.WriteLine(total+" scratch checks passed");
         }finally{

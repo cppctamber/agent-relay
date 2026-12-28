@@ -29,45 +29,80 @@ namespace AgentRelay {
             return true;
         }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
     }
-    static bool WorkerAlive(int pid){
-        if(pid<=0)return false;
-        try{using(var p=Process.GetProcessById(pid))return !p.HasExited;}
-        catch(ArgumentException){return false;}catch(Exception){return true;}
+    // Start time of a running process in UTC ticks, or 0 when it has gone or cannot be read.
+    internal static long StartOf(int pid){
+        if(pid<=0)return 0;
+        try{using(var p=Process.GetProcessById(pid))return p.HasExited?0:p.StartTime.ToUniversalTime().Ticks;}
+        catch(ArgumentException){return 0;}catch(InvalidOperationException){return 0;}catch(System.ComponentModel.Win32Exception){return 0;}
     }
+    // The bound worker counts as running only while its PID still names the process started at the bound time.
+    internal static bool WorkerAlive(Ticket x){return x.Worker>0&&StartOf(x.Worker)==x.WorkerStart;}
     bool Permitted(Ticket x){return !Restricted(x.Agent)&&(x.Resource!="gpu"||settings.GpuProviders.Contains(x.Agent.Split('-')[0]));}
+    // Ends a ticket. The GPU marker is removed by Sweep once the removal is committed.
     void Finish(Ticket x,string reason){
         if(x.Phase!="waiting"){
-            if(WorkerAlive(x.Worker))throw new ArgumentException("Worker is still running. Stop your own job before release.");
+            if(WorkerAlive(x))throw new ArgumentException("Worker is still running. Stop your own job before release.");
             if(x.Resource=="gpu"){
                 string current=Owner();
                 if(current!=""&&current!=Marker(x))throw new ArgumentException("GPU marker differs. External owner left untouched.");
-                if(current!="")File.Delete(settings.GpuLock);
             }
             s.Gaps[x.Resource]=now+Gap;
         }
         s.Tickets.Remove(x);Event("lock."+reason,x.Agent,new{x.Id,x.Resource,x.Purpose});
     }
+    // An override ends a held ticket whatever its worker or marker state, and records both. A foreign marker stays.
+    void Drop(Ticket x,string reason){
+        string current=x.Resource=="gpu"?Owner():"";
+        s.Gaps[x.Resource]=now+Gap;s.Tickets.Remove(x);
+        Event("lock."+reason,x.Agent,new{x.Id,x.Resource,x.Purpose,x.Worker,workerAlive=WorkerAlive(x),marker=current==""?"absent":current==Marker(x)?"ours":"foreign"});
+    }
+    // Removes our marker once no held ticket matches it: after a release, or left by a crash or power cut. Runs after commits, at startup and on tick.
+    void Sweep(){
+        var m=Regex.Match(Owner(),"^AgentRelay ([0-9a-f]{32}) ");
+        if(!m.Success||s.Tickets.Any(x=>x.Id==m.Groups[1].Value&&x.Phase!="waiting"))return;
+        try{File.Delete(settings.GpuLock);}catch(IOException){return;}catch(UnauthorizedAccessException){return;}
+        Event("lock.marker-removed","relay",m.Groups[1].Value);
+    }
     void QueueTick(){
         foreach(var x in s.Tickets.ToArray()){
-            if(x.Phase=="blocked")continue;
-            if(x.Phase=="granted"&&x.Resource=="gpu"&&Owner()!=Marker(x)){
+            if(x.Phase=="waiting"){
+                if(now>=x.Expires||!Permitted(x))Finish(x,"expired");
+                continue;
+            }
+            bool ours=x.Resource!="gpu"||Owner()==Marker(x);
+            // A blocked grant ends once its bound worker has exited and nothing else took the marker.
+            if(x.Phase=="blocked"){
+                if(x.Worker>0&&!WorkerAlive(x)&&ours)Finish(x,"worker-exited");
+                continue;
+            }
+            if(!ours){
                 x.Phase="blocked";Event("lock.marker-changed",x.Agent,x.Id);continue;
             }
             if(now>=x.Expires||!Permitted(x)){
-                // A lease is permission, not proof a GPU process has actually gone.
-                if(x.Phase=="granted"&&(WorkerAlive(x.Worker)||x.Resource=="gpu")){
-                    x.Phase="blocked";Event("lock.verify-stop",x.Agent,x.Id);
-                }else Finish(x,"expired");
-            }else if(x.Phase=="granted"&&!x.Warned&&x.Deadline-now<=10000){
+                // A lease is permission, not proof a GPU process has actually gone. Only a bound worker that has exited proves it.
+                if(x.Worker>0&&!WorkerAlive(x))Finish(x,"worker-exited");
+                else if(WorkerAlive(x)||x.Resource=="gpu"){x.Phase="blocked";Event("lock.verify-stop",x.Agent,x.Id);}
+                else Finish(x,"expired");
+            }else if(!x.Warned&&x.Deadline-now<=10000){
                 x.Warned=true;Event("lock.warning",x.Agent,x.Id);
             }
         }
+    }
+    // Grants each queue head in its own transactions. A GPU grant commits the granting phase before the marker exists,
+    // so a crash between the two leaves a ticket that startup cancels and a marker Sweep removes.
+    void Grant(){
         foreach(var x in s.Tickets.GroupBy(y=>y.Resource).Select(g=>g.First()).ToArray()){
             long gap;
-            if(x.Phase!="waiting"||(s.Gaps.TryGetValue(x.Resource,out gap)&&now<gap))continue;
-            if(!Acquire(x))continue;
-            x.Phase="granted";x.Deadline=now+1000L*x.Seconds;x.Expires=Math.Min(now+Lease,x.Deadline);
-            Event("lock.granted",x.Agent,new{x.Id,x.Resource,x.Deadline});
+            if(x.Phase!="waiting"||(s.Gaps.TryGetValue(x.Resource,out gap)&&now<gap)||x.Resource=="gpu"&&Owner()!="")continue;
+            db.Run("BEGIN IMMEDIATE");
+            try{
+                if(x.Resource=="gpu"){
+                    x.Phase="granting";Commit();db.Run("BEGIN IMMEDIATE");
+                    if(!Acquire(x)){x.Phase="waiting";Commit();continue;}
+                }
+                x.Phase="granted";x.Deadline=now+1000L*x.Seconds;x.Expires=Math.Min(now+Lease,x.Deadline);
+                Event("lock.granted",x.Agent,new{x.Id,x.Resource,x.Deadline});Commit();
+            }catch{Rollback();throw;}
         }
     }
     object Locks(){
@@ -106,7 +141,7 @@ namespace AgentRelay {
                     throw new ArgumentException("Limit "+settings.MaxSeconds+" seconds. A longer GPU turn requires a matching one-use coordinator approval.");
                 s.Approvals.Remove(approval.Id);
             }
-            s.Tickets.Add(x);Event("lock.queued",name,new{x.Id,x.Resource,x.Purpose}); QueueTick();return x;
+            s.Tickets.Add(x);Event("lock.queued",name,new{x.Id,x.Resource,x.Purpose});return x;
         }
         string id=Need(p,"ticket");
         var t=s.Tickets.FirstOrDefault(y=>y.Id==id);
@@ -115,18 +150,18 @@ namespace AgentRelay {
             string reason=Need(p,"reason");
             Event("lock.revoked",name,new{reason,t.Id,t.Agent});
             if(t.Phase=="waiting")Finish(t,"cancelled");
-            else if(t.Phase!="blocked"||Arg(p,"confirmed")!="stopped"){t.Phase="blocked";}
-            else Finish(t,"override");
+            else if(Arg(p,"confirmed")=="stopped")Drop(t,"override");
+            else t.Phase="blocked";
             return Locks();
         }
         if(t.Agent!=name)throw new ArgumentException("Ticket owner mismatch");
         if(command=="renew"){
             if(t.Phase=="blocked")throw new ArgumentException("Permission withdrawn. Stop your worker.");
             if(p.ContainsKey("worker")){
-                int pid;
-                if(t.Phase!="granted"||!Int32.TryParse(p["worker"],out pid)||!WorkerAlive(pid)||(t.Worker!=0&&t.Worker!=pid))
+                int pid;long start=0;
+                if(t.Phase!="granted"||!Int32.TryParse(p["worker"],out pid)||(start=StartOf(pid))==0||(t.Worker!=0&&(t.Worker!=pid||t.WorkerStart!=start)))
                     throw new ArgumentException("Expected the running job PID for this grant");
-                t.Worker=pid;
+                t.Worker=pid;t.WorkerStart=start;
             }
             t.Expires=t.Phase=="waiting"?now+Lease:Math.Min(t.Deadline,now+Lease);
             if(s.Agents.TryGetValue(name,out a))a.Seen=now;

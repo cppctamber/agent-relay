@@ -27,7 +27,8 @@ namespace AgentRelay {
         Load();
         foreach(var name in settings.Restricted)s.Agents.Remove(Valid(name));
         long boot=history.Count>0?history[0].At:0;
-        restart=s.Started==0?"first launch":boot>s.Started?"Windows restart · "+history[0].Kind:
+        bool rebooted=boot>s.Started;
+        restart=s.Started==0?"first launch":rebooted?"Windows restart · "+history[0].Kind:
           s.Orderly?"relay stopped normally":boot==0?"unclean relay exit · Windows history unknown":"unclean relay exit on same boot";
         foreach(string lead in settings.Leads)Valid(lead);
         db.Run("BEGIN IMMEDIATE");
@@ -35,15 +36,18 @@ namespace AgentRelay {
             if(a.Now!=""&&a.ReportedBy==null)a.Interrupted=true;
             else a.State="offline";
         }
-        // Old sessions never resume or inherit GPU permission on startup.
+        // Old sessions never resume or inherit GPU permission on startup. A grant still in its granting phase was never seen as granted.
         foreach(var t in s.Tickets.ToArray()){
+            // Process IDs from an earlier Windows session name nothing.
+            if(rebooted){t.Worker=0;t.WorkerStart=0;}
+            if(t.Phase=="granting")t.Phase="waiting";
             if(t.Phase=="waiting")Finish(t,"restart-cancel");
-            else if(t.Resource=="gpu"||WorkerAlive(t.Worker))t.Phase="blocked";
+            else if(t.Resource=="gpu"||WorkerAlive(t))t.Phase="blocked";
             else Finish(t,"restart-expiry");
         }
         s.Approvals.Clear();s.Started=time;s.BootAt=boot;s.Orderly=false;
         Event("relay.started","relay",new{restart,boot});Commit();
-        Export();Publish();
+        Sweep();Export();Publish();
     }
     void Load(){
         var json=db.Run("SELECT data FROM snapshot WHERE id=1").FirstOrDefault();
@@ -85,6 +89,7 @@ namespace AgentRelay {
             try{var prev=Json.Of(s.Tickets);QueueTick();if(Json.Of(s.Tickets)!=prev)Commit();else db.Run("ROLLBACK");}
             catch{Rollback();throw;}
         }
+        Sweep();Grant();
         if(now-lastScan>=15000){lastScan=now;Export();WatchLegacy();}
         if(changed||now-lastBoard>=30000)Publish();
     }
@@ -242,6 +247,11 @@ namespace AgentRelay {
             if(key!="")db.Run("INSERT INTO replies(id,input,data) VALUES(?,?,?)",key,fingerprint,result);
             Commit();
         }catch{Rollback();throw;}
+        Sweep();Grant();
+        if(cmd=="request"){
+            var queued=s.Tickets.FirstOrDefault(x=>x.Id==Json.Read<Ticket>(result).Id);
+            if(queued!=null)result=Json.Of(queued);
+        }
         // The token is returned once and never stored with a replayable reply.
         if(token!=null)result=WithToken(result,token);
         if(cmd=="send"||cmd=="reply")Export();

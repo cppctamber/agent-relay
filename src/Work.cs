@@ -35,6 +35,8 @@ namespace AgentRelay {
     public long Deadline {get;set;}
     public long Requested {get;set;}
     public int Worker {get;set;}
+    // Process start time in UTC ticks. A PID alone can be reused by an unrelated process.
+    public long WorkerStart {get;set;}
     public bool Warned {get;set;}
  }
  // Only the SHA-256 digest of a session token is kept, bound to the name and session it was issued for.
